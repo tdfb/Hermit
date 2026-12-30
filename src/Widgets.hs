@@ -3,7 +3,8 @@
 
 -- | Small GTK helpers and dialogs.
 module Widgets
-  ( ui, styled, iconButton, label, askPermission, confirm, promptText
+  ( ui, styled, iconButton, copyButton, label, askPermission, confirm, promptText
+  , unlock
   ) where
 
 import Control.Concurrent
@@ -13,12 +14,14 @@ import Data.GI.Base
 import Data.IORef
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified GI.Gdk as Gdk
 import qualified GI.GLib as GLib
 import qualified GI.Gtk as Gtk
 import qualified GI.Pango as Pango
 import Network.URI (URI)
 
 import Net (showUrl, urlHost)
+import Vault
 
 -- | Run an action on the GTK thread. Safe to call from any thread.
 ui :: IO () -> IO ()
@@ -33,6 +36,16 @@ iconButton icon tip = do
   image <- new Gtk.Image [#iconName := icon]
   b <- new Gtk.Button [#image := image, #alwaysShowImage := True, #tooltipText := tip]
   styled "flat" b
+  pure b
+
+-- | Puts the text on the clipboard when clicked.
+copyButton :: IO Text -> IO Gtk.Button
+copyButton text = do
+  b <- iconButton "edit-copy-symbolic" "Copy"
+  _ <- on b #clicked $ do
+         board <- Gdk.atomIntern "CLIPBOARD" False >>= Gtk.clipboardGet
+         s <- text
+         #setText board s (-1)
   pure b
 
 -- | A wrapping, left-aligned label showing plain text (never markup).
@@ -74,6 +87,52 @@ promptText parent title current = do
   typed <- T.strip <$> #getText input
   #destroy dialog
   pure (if r == 1 && not (T.null typed) then Just typed else Nothing)
+
+-- | Ask for the passphrase, or for a new one on first run. 'Nothing' means quit.
+unlock :: IO (Maybe Key)
+unlock = do
+  exists <- vaultExists
+  dialog <- new Gtk.Dialog
+    [ #title := "Hermit", #defaultWidth := 400, #windowPosition := Gtk.WindowPositionCenter ]
+  _ <- #addButton dialog "Quit" 0
+  _ <- #addButton dialog (if exists then "Unlock" else "Set passphrase") 1
+  area <- #getContentArea dialog
+  set area [#spacing := 8, #margin := 14]
+  intro <- label $ if exists
+    then "Enter your passphrase to open your chats."
+    else "Choose a passphrase to encrypt your saved chats. You will need it every time Hermit opens. If you forget it, the chats can't be recovered."
+  let field placeholder = new Gtk.Entry
+        [ #visibility := False, #placeholderText := placeholder, #activatesDefault := True
+        , #inputPurpose := Gtk.InputPurposePassword ]
+  first <- field "Passphrase"
+  again <- field "Repeat passphrase"
+  problem <- label ""
+  styled "note" problem
+  #packStart area intro False False 0
+  #packStart area first False False 0
+  unless exists $ #packStart area again False False 0
+  #packStart area problem False False 0
+  #setDefaultResponse dialog 1
+  #showAll dialog
+
+  let complain s = #setText problem s >> #grabFocus first >> ask
+      ask = do
+        r <- #run dialog
+        if r /= 1 then pure Nothing else do
+          one <- #getText first
+          two <- #getText again
+          if exists
+            then attempt (openVault one) >>= \result -> case result of
+              Left e -> complain e
+              Right Nothing -> #setText first "" >> complain "Wrong passphrase."
+              Right (Just key) -> pure (Just key)
+            else if T.length one < 8 then complain "Use at least 8 characters."
+            else if one /= two then complain "The two passphrases don't match."
+            else attempt (createVault one) >>= either complain (pure . Just)
+      attempt act = either (\e -> Left (T.pack (displayException (e :: IOException)))) Right <$> try act
+  key <- ask
+  #destroy dialog
+  pure key
 
 -- | Block the calling (worker) thread until you click. Anything but "Allow once" is a no.
 askPermission :: Gtk.Window -> URI -> IO Bool

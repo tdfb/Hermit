@@ -11,7 +11,8 @@ appimage: build/hermit
 
 deps:
 	sudo apt install ghc make curl file libghc-gi-gtk-dev libghc-aeson-dev \
-	  libghc-http-client-dev libghc-http-client-tls-dev libghc-network-uri-dev
+	  libghc-http-client-dev libghc-http-client-tls-dev libghc-network-uri-dev \
+  libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev
 
 clean:
 	rm -rf build dist

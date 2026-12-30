@@ -6,8 +6,9 @@ Haskell. It works with anything that offers an OpenAI-compatible API on
 
 The layout follows Open WebUI: saved chats in a collapsible sidebar (grouped by
 date, searchable, rename and delete), a model picker at the top left, and a
-rounded message box. It deliberately leaves out workspaces, notes, channels,
-folders, voice, attachments and Markdown rendering.
+rounded message box. Replies are formatted from Markdown, with code blocks you
+can copy. It deliberately leaves out workspaces, notes, channels, folders,
+voice and attachments.
 
 ## Network behaviour
 
@@ -18,7 +19,8 @@ folders, voice, attachments and Markdown rendering.
 - A request is a plain GET with no cookies. Redirects are not followed: the
   model has to ask again for the new address.
 - Proxy environment variables are ignored.
-- Replies are shown as plain text, so nothing in them loads by itself.
+- Links in replies are shown as text and are not clickable. Images are never
+  loaded. Nothing in a reply can make a request by itself.
 - All network code is in [`src/Net.hs`](src/Net.hs).
 
 **Read the address before allowing it.** A web page can try to talk a model
@@ -71,6 +73,7 @@ hermit 8080     # or name the port of another server, such as llama-server
 For LM Studio, start its local server first.
 
 - Enter sends, Shift+Enter starts a new line.
+- A reply is shown as typed while it arrives, and formatted when it finishes.
 - A reply you stop stays on screen but is not remembered by the model.
 - A fetched page is cut to 8000 characters. If a model seems to lose track
   after reading one, raise its context length (`OLLAMA_CONTEXT_LENGTH` for
@@ -79,10 +82,23 @@ For LM Studio, start its local server first.
 
 ## Your data
 
-Chats are saved **unencrypted** in `~/.local/share/hermit/chats`, one JSON file
-each, readable only by your user. They include the text of any pages the model
-fetched. Deleting a chat in the sidebar deletes its file. The only other thing
-Hermit writes is the theme choice, in `~/.config/hermit/theme`.
+Saved chats are **encrypted**. On first run Hermit asks you to choose a
+passphrase (8 characters or more), and asks for it every time it opens.
+**If you forget it, your chats can't be recovered.** To start over, delete
+`~/.local/share/hermit`.
+
+- One file per chat in `~/.local/share/hermit/chats`, holding the title,
+  messages and any pages the model fetched. Deleting a chat deletes its file.
+- The key is derived with Argon2id and files are sealed with ChaCha20-Poly1305.
+  Neither the passphrase nor the key is written to disk.
+- Plain-text chats from an earlier build are encrypted the first time you
+  unlock. Their old contents may still be recoverable from the disk.
+- The theme choice (`~/.config/hermit/theme`) is not encrypted.
+
+What this does not cover: someone at your computer while Hermit is open and
+unlocked, anyone with administrator access who installs spying software, and
+whatever your model server logs for itself. Close Hermit or lock your screen
+when you step away.
 
 ## Themes
 
@@ -96,6 +112,8 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Net.hs` | every network connection |
 | `src/Agent.hs` | the tool loop and permission check |
 | `src/Store.hs` | saved chats |
+| `src/Vault.hs` | encryption |
+| `src/Markdown.hs` | formatting replies |
 | `src/Main.hs` | the window |
 | `src/Widgets.hs` | dialogs and GTK helpers |
 | `src/Theme.hs` | layout styling and colours |

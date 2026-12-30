@@ -74,6 +74,11 @@ layout =
   , rule ".model" ["font-weight: bold", "color: @hm_model"]
   , rule ".note" ["color: @hm_notes", "font-size: 90%"]
   , rule "#status" ["color: @hm_muted", "font-size: 90%"]
+  , rule ".code" ["background-color: @hm_side", "border: 1px solid @hm_border", "border-radius: 10px", "padding: 4px 12px 8px 12px"]
+  , rule ".codelang" ["color: @hm_muted", "font-size: 85%"]
+  , rule ".codetext" ["font-family: monospace"]
+  , rule ".code scrolledwindow" ["border: none"]
+  , rule ".quote" ["border-left: 3px solid @hm_border", "padding-left: 10px", "color: @hm_muted"]
   , rule "label selection, textview text selection, entry selection"
       ["background-color: @hm_accent", "color: @hm_bg"]
   ]

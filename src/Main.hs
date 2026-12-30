@@ -24,9 +24,11 @@ import System.Exit (die)
 import Text.Read (readMaybe)
 
 import Agent
+import Markdown
 import Net (listModels, newLocal, newWeb)
 import Store
 import Theme
+import Vault (Key)
 import Widgets
 
 -- Ollama, then LM Studio. Pass a port on the command line to use another server.
@@ -60,7 +62,8 @@ data App = App
   , chats :: IORef [Chat]             -- saved chats
   , current :: IORef Chat
   , pending :: IORef [Entry]          -- the reply being written, newest first
-  , live :: IORef (Maybe (Gtk.Label, IORef Text))  -- the label it is written into
+  , live :: IORef (Maybe (Gtk.Box, Gtk.Label, IORef Text))  -- where it is written
+  , vault :: Key                     -- encrypts the saved chats
   , worker :: IORef (Maybe ThreadId)
   , local, web :: Manager
   }
@@ -75,7 +78,16 @@ main = do
   _ <- Gtk.init Nothing
   -- Otherwise a message's whole text gets selected when it takes focus.
   Gtk.settingsGetDefault >>= mapM_ (\s -> set s [#gtkLabelSelectOnFocus := False])
-  app <- build
+  apply <- newThemer
+  loadTheme >>= apply
+  unlock >>= mapM_ (start ports apply)
+
+start :: [Int] -> (Text -> IO ()) -> Key -> IO ()
+start ports apply key = do
+  (saved, unreadable) <- loadChats key
+  app <- build apply key saved
+  when (unreadable > 0) $
+    #setText (status app) (T.pack (show unreadable) <> " saved chat(s) couldn't be opened; their files were left alone.")
   refreshList app
   _ <- forkIO (discover app ports)
   #showAll (window app)
@@ -90,8 +102,8 @@ hbox, vbox :: Int32 -> IO Gtk.Box
 hbox n = new Gtk.Box [#orientation := Gtk.OrientationHorizontal, #spacing := n]
 vbox n = new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := n]
 
-build :: IO App
-build = do
+build :: (Text -> IO ()) -> Key -> [Chat] -> IO App
+build apply key savedChats = do
   win <- new Gtk.Window [#title := "Hermit", #defaultWidth := 1040, #defaultHeight := 680]
   whole <- hbox 0
   #add win whole
@@ -196,13 +208,12 @@ build = do
            <*> pure combo <*> pure above <*> pure below <*> pure title
            <*> pure scroll <*> pure messages <*> pure atBottom <*> pure info <*> pure text <*> pure go
            <*> newIORef []
-           <*> (loadChats >>= newIORef)
+           <*> newIORef savedChats
            <*> (newChat >>= newIORef)
-           <*> newIORef [] <*> newIORef Nothing <*> newIORef Nothing
+           <*> newIORef [] <*> newIORef Nothing <*> pure key <*> newIORef Nothing
            <*> newLocal <*> newWeb
 
-  -- theme
-  apply <- newThemer
+  -- theme picker
   saved <- loadTheme
   forM_ themeNames (#appendText themeBox)
   let chosen = fromMaybe 0 (elemIndex saved themeNames)
@@ -229,9 +240,9 @@ build = do
          Just t -> void (forkIO (killThread t))
          Nothing -> submit app
   _ <- on text #keyPressEvent $ \event -> do
-         key <- get event #keyval
+         pressed <- get event #keyval
          mods <- get event #state
-         if key `elem` [Gdk.KEY_Return, Gdk.KEY_KP_Enter] && Gdk.ModifierTypeShiftMask `notElem` mods
+         if pressed `elem` [Gdk.KEY_Return, Gdk.KEY_KP_Enter] && Gdk.ModifierTypeShiftMask `notElem` mods
            then do
              composing <- #imContextFilterKeypress text event
              unless composing $ readIORef (worker app) >>= \running ->
@@ -360,7 +371,7 @@ selectModelOf app c = do
     _ -> pure ()
 
 store :: App -> Chat -> IO ()
-store app c = saveChat c `catch` \e ->
+store app c = saveChat (vault app) c `catch` \e ->
   #setText (status app) ("Couldn't save the chat: " <> T.pack (displayException (e :: IOException)))
 
 ---------------------------------------------------------------- conversation
@@ -377,63 +388,80 @@ render app = do
   writeIORef (stick app) True
   mapM_ (addEntry app) (chatLog c)
 
--- | Append one entry to the screen and return the label holding its text.
-addEntry :: App -> Entry -> IO Gtk.Label
+-- | Append one entry to the screen.
+addEntry :: App -> Entry -> IO ()
 addEntry app entry = do
-  text <- case entry of
+  case entry of
     User t -> do
       l <- label t
       set l [#selectable := True, #halign := Gtk.AlignEnd, #marginStart := 80]
       styled "bubble" l
       #packStart (column app) l False False 0
-      pure l
     Reply m t -> do
-      box <- vbox 4
-      who <- label m
-      styled "model" who
-      l <- label t
-      set l [#selectable := True]
-      copy <- iconButton "edit-copy-symbolic" "Copy"
-      set copy [#halign := Gtk.AlignStart]
-      _ <- on copy #clicked $ do
-             board <- Gdk.atomIntern "CLIPBOARD" False >>= Gtk.clipboardGet
-             s <- #getText l
-             #setText board s (-1)
-      #packStart box who False False 0
-      #packStart box l False False 0
-      #packStart box copy False False 0
-      #packStart (column app) box False False 0
-      pure l
+      body <- newIORef t >>= addReply app m
+      fill body t
     Note t -> do
       l <- label t
       set l [#selectable := True]
       styled "note" l
       #packStart (column app) l False False 0
-      pure l
   #showAll (column app)
-  pure text
 
--- | Streamed text goes into the last reply, or starts one.
+-- | The frame around a reply: model name, body, and a button copying the source.
+addReply :: App -> Text -> IORef Text -> IO Gtk.Box
+addReply app model source = do
+  box <- vbox 4
+  who <- label model
+  styled "model" who
+  body <- vbox 8
+  copy <- copyButton (readIORef source)
+  set copy [#halign := Gtk.AlignStart]
+  #packStart box who False False 0
+  #packStart box body False False 0
+  #packStart box copy False False 0
+  #packStart (column app) box False False 0
+  pure body
+
+-- | Put formatted Markdown into a reply.
+fill :: Gtk.Box -> Text -> IO ()
+fill body t = do
+  renderMarkdown t >>= mapM_ (\w -> #packStart body w False False 0)
+  #showAll body
+
+-- | Streamed text goes into the last reply, or starts one. It is shown as typed
+-- until the reply ends, then formatted.
 addText :: App -> Text -> Text -> IO ()
 addText app model piece = readIORef (live app) >>= \l -> case l of
-  Just (shown, sofar) -> do
-    modifyIORef sofar (<> T.filter (/= '\0') piece)
-    s <- readIORef sofar
+  Just (_, shown, source) -> do
+    modifyIORef source (<> T.filter (/= '\0') piece)
+    s <- readIORef source
     #setText shown s
     modifyIORef (pending app) $ \es -> case es of
       (Reply m _ : rest) -> Reply m s : rest
       _ -> es
   Nothing -> do
     modifyIORef (pending app) (Reply model piece :)
-    shown <- addEntry app (Reply model piece)
-    sofar <- newIORef piece
-    writeIORef (live app) (Just (shown, sofar))
+    source <- newIORef (T.filter (/= '\0') piece)
+    body <- addReply app model source
+    shown <- label piece
+    set shown [#selectable := True]
+    #packStart body shown False False 0
+    #showAll (column app)
+    writeIORef (live app) (Just (body, shown, source))
+
+-- | The reply being streamed is complete: format it.
+sealReply :: App -> IO ()
+sealReply app = do
+  readIORef (live app) >>= mapM_ (\(body, shown, source) -> do
+    readIORef source >>= fill body
+    #destroy shown)  -- after adding, so the view doesn't jump
+  writeIORef (live app) Nothing
 
 addNote :: App -> Text -> IO ()
 addNote app s = do
-  writeIORef (live app) Nothing
+  sealReply app
   modifyIORef (pending app) (Note s :)
-  void (addEntry app (Note s))
+  addEntry app (Note s)
 
 -- | Move the pending reply into the chat and save it.
 finish :: App -> IO ()
@@ -474,7 +502,7 @@ submit app = do
     when (null (chatLog old)) $ do
       forM_ [welcomeTop app, welcomeBottom app] $ \w -> set w [#visible := False]
       set (scroller app) [#visible := True]
-    _ <- addEntry app (User text)
+    addEntry app (User text)
     -- save the question straight away, so it survives closing the window
     commit app old { chatTitle = title, chatTime = now, chatLog = chatLog old ++ [User text] }
     refreshList app
@@ -493,9 +521,9 @@ submit app = do
                    addNote app "Stopped. The model won't remember this exchange."
                | otherwise ->
                    addNote app ("Error: " <> T.take 500 (T.pack (displayException e)))
+      sealReply app
       finish app
       readIORef (current app) >>= commit app  -- history may have changed
-      writeIORef (live app) Nothing
       writeIORef (worker app) Nothing
       #setText (status app) ""
       busy app False
