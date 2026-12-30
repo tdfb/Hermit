@@ -1,0 +1,221 @@
+{-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
+
+-- | Every network connection the app makes is in this file. There are two kinds:
+--
+--   1. The model server, always on 127.0.0.1.
+--   2. 'fetchUrl', which Main only calls after you click "Allow once".
+--
+-- Neither one uses proxy environment variables or follows redirects.
+module Net
+  ( newLocal, newWeb
+  , listModels, streamChat, Event (..), Reply (..), ToolCall (..)
+  , parseWebUrl, showUrl, urlHost, fetchUrl
+  ) where
+
+import Control.Exception (handle)
+import Control.Monad (when)
+import Data.Aeson
+import Data.Aeson.Types (Parser, parseMaybe)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
+import qualified Data.ByteString.Lazy as BL
+import Data.Char (isAlpha, toLower)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Text.Encoding (decodeUtf8With)
+import Data.Text.Encoding.Error (lenientDecode)
+import Network.HTTP.Client
+import Network.HTTP.Client.TLS (tlsManagerSettings)
+import Network.HTTP.Types (statusCode)
+import Network.URI
+import System.Timeout (timeout)
+
+newLocal, newWeb :: IO Manager
+newLocal = newManager (managerSetProxy noProxy defaultManagerSettings)
+  { managerResponseTimeout = responseTimeoutNone }  -- local models can be slow
+newWeb = newManager (managerSetProxy noProxy tlsManagerSettings)
+
+utf8 :: B.ByteString -> Text
+utf8 = decodeUtf8With lenientDecode
+
+---------------------------------------------------------------- model server
+
+localRequest :: Int -> String -> IO Request
+localRequest port endpoint = do
+  r <- parseRequest ("http://127.0.0.1:" ++ show port ++ endpoint)
+  pure r { redirectCount = 0 }
+
+-- | Model names offered by the server on this port; empty if nothing answers.
+-- Ollama's cloud models run on ollama.com, so they are left out.
+listModels :: Manager -> Int -> IO [Text]
+listModels mgr port = handle (\(_ :: HttpException) -> pure []) $ do
+  req <- localRequest port "/v1/models"
+  res <- timeout 3000000 (httpLbs req mgr)
+  pure $ filter usable $ fromMaybe [] $ do
+    body <- res
+    v <- decode (responseBody body)
+    parseMaybe (withObject "models" $ \o -> o .: "data" >>= mapM (withObject "model" (.: "id"))) v
+  where
+    usable m = not (any (`T.isSuffixOf` m) [":cloud", "-cloud"] || "embed" `T.isInfixOf` m)
+
+data ToolCall = ToolCall { callId, callName, callArgs :: Text }
+data Reply = Reply { replyText :: Text, replyCalls :: [ToolCall] }
+data Event = Thinking | Chunk Text
+
+-- One streamed piece of a reply.
+data Delta = Delta { dText, dThought :: Text, dCalls :: [(Int, ToolCall)] }
+
+parseDelta :: Value -> Parser Delta
+parseDelta = withObject "chunk" $ \o -> do
+  choices <- o .:? "choices" .!= []
+  case choices of
+    [] -> pure (Delta "" "" [])
+    (c : _) -> do
+      d <- c .:? "delta" .!= mempty
+      text <- d .:? "content" .!= ""
+      r1 <- d .:? "reasoning" .!= ""
+      r2 <- d .:? "reasoning_content" .!= ""
+      calls <- d .:? "tool_calls" .!= [] >>= mapM call
+      pure (Delta text (r1 <> r2) calls)
+  where
+    call = withObject "tool_call" $ \t -> do
+      i <- t .:? "index" .!= 0
+      cid <- t .:? "id" .!= ""
+      f <- t .:? "function" .!= mempty
+      name <- f .:? "name" .!= ""
+      args <- f .:? "arguments" .!= String ""
+      let argText = case args of
+            String s -> s
+            other -> utf8 (BL.toStrict (encode other))
+      pure (i, ToolCall cid name argText)
+
+-- Tool calls arrive in fragments. The list is newest first.
+merge :: [(Int, ToolCall)] -> (Int, ToolCall) -> [(Int, ToolCall)]
+merge acc (i, new) = case break ((== i) . fst) acc of
+  (before, (_, old) : after)
+    | T.null (callId new) || T.null (callId old) || callId new == callId old ->
+        before ++ (i, ToolCall (callId old `orElse` callId new)
+                               (callName old `orElse` callName new)
+                               (callArgs old <> callArgs new)) : after
+  _ -> (i, new) : acc
+  where orElse a b = if T.null a then b else a
+
+-- | POST /v1/chat/completions with streaming. 'Left' is an error from the server.
+streamChat :: Manager -> Int -> Value -> (Event -> IO ()) -> IO (Either Text Reply)
+streamChat mgr port body emit = do
+  base <- localRequest port "/v1/chat/completions"
+  let req = base { method = "POST"
+                 , requestHeaders = [("Content-Type", "application/json")]
+                 , requestBody = RequestBodyLBS (encode body) }
+  withResponse req mgr $ \res ->
+    if statusCode (responseStatus res) /= 200
+      then Left . utf8 . BL.toStrict <$> brReadSome (responseBody res) 2000
+      else go (responseBody res) "" [] []
+  where
+    -- texts and calls are accumulated newest first
+    go reader buf texts calls = do
+      chunk <- brRead reader
+      let parts = BC.split '\n' (buf <> chunk)
+          (complete, rest)
+            | B.null chunk || null parts = (parts, "")
+            | otherwise = (init parts, last parts)
+          step [] ts cs
+            | B.null chunk = done ts cs
+            | otherwise = go reader rest ts cs
+          step (l : more) ts cs = case BC.strip <$> BC.stripPrefix "data:" l of
+            Nothing -> step more ts cs
+            Just "[DONE]" -> done ts cs
+            Just raw -> case decodeStrict raw of
+              Nothing -> step more ts cs
+              Just v
+                | Just err <- parseMaybe (withObject "error" (.: "error")) v ->
+                    pure (Left (utf8 (BL.toStrict (encode (err :: Value)))))
+                | otherwise -> case parseMaybe parseDelta v of
+                    Nothing -> step more ts cs
+                    Just d -> do
+                      when (not (T.null (dThought d))) (emit Thinking)
+                      when (not (T.null (dText d))) (emit (Chunk (dText d)))
+                      step more (dText d : ts) (foldl merge cs (dCalls d))
+      step complete texts calls
+
+    done ts cs = pure (Right (Reply (T.concat (reverse ts)) (number (reverse (map snd cs)))))
+    number cs = [ if T.null (callId c) then c { callId = "call_" <> T.pack (show n) } else c
+                | (n, c) <- zip [0 :: Int ..] cs ]
+
+---------------------------------------------------------------- the web
+
+-- | Only plain http(s) addresses, with no embedded user name or password.
+parseWebUrl :: Text -> Either Text URI
+parseWebUrl t
+  | T.length t > 2000 = Left "The address is longer than 2000 characters."
+  | otherwise = case parseURI (T.unpack (T.strip t)) of
+      Just u
+        | map toLower (uriScheme u) `elem` ["http:", "https:"]
+        , Just a <- uriAuthority u
+        , not (null (uriRegName a))
+        , null (uriUserInfo a) -> Right u { uriFragment = "" }
+      _ -> Left "Not a valid http or https address."
+
+showUrl :: URI -> Text
+showUrl u = T.pack (uriToString id u "")
+
+urlHost :: URI -> Text
+urlHost = T.pack . maybe "" uriRegName . uriAuthority
+
+-- | A single GET with no cookies. The result is text for the model to read.
+fetchUrl :: Manager -> URI -> IO Text
+fetchUrl mgr uri = handle (\(e :: HttpException) -> pure ("Request failed: " <> brief e)) $ do
+  base <- requestFromURI uri
+  let req = base { redirectCount = 0, cookieJar = Nothing
+                 , requestHeaders = [("User-Agent", "hermit/0.1")] }
+  result <- timeout 30000000 $ withResponse req mgr $ \res -> do
+    let code = statusCode (responseStatus res)
+        header n = utf8 <$> lookup n (responseHeaders res)
+        kind = T.toLower (fromMaybe "text/plain" (header "Content-Type"))
+    case header "Location" of
+      Just loc | code >= 300 && code < 400 ->
+        pure ("HTTP " <> tshow code <> ": the page moved to " <> absolute loc
+              <> ". Call fetch_url with that address to follow it.")
+      _ | not (any (`T.isInfixOf` kind) ["text/", "json", "xml"]) ->
+            pure ("HTTP " <> tshow code <> ": not a text page (" <> kind <> ").")
+        | otherwise -> do
+            bytes <- brReadSome (responseBody res) 500000
+            let raw = utf8 (BL.toStrict bytes)
+                text = if "html" `T.isInfixOf` kind then stripHtml raw else raw
+                cut = if T.length text > 8000 then "\n[cut off here]" else ""
+            pure ("HTTP " <> tshow code <> "\n" <> T.take 8000 text <> cut)
+  pure (fromMaybe "Request timed out after 30 seconds." result)
+  where
+    tshow :: Show a => a -> Text
+    tshow = T.pack . show
+    brief (HttpExceptionRequest _ c) = T.take 300 (tshow c)
+    brief e = T.take 300 (tshow e)
+    absolute loc = case parseURIReference (T.unpack loc) of
+      Just r -> showUrl (r `relativeTo` uri)
+      Nothing -> loc
+
+-- Rough HTML to text: enough for a model to read, not a real parser.
+stripHtml :: Text -> Text
+stripHtml = squash . go
+  where
+    go t = case T.breakOn "<" t of
+      (before, rest)
+        | T.null rest -> before
+        | otherwise ->
+            let after = T.drop 1 rest
+                name = T.toLower (T.takeWhile isAlpha after)
+                isTag = maybe False (\(c, _) -> isAlpha c || c `elem` ("/!?" :: String)) (T.uncons after)
+                skipTag = T.drop 1 . T.dropWhile (/= '>')
+            in before <> if not isTag then "<" <> go after
+                         else if name `elem` ["script", "style"]
+                           then go (skipTag (closing ("</" <> name) after))
+                           else " " <> go (skipTag after)
+    closing end t =
+      let (_, rest) = T.breakOn "</" t
+      in if T.null rest || T.toLower (T.take (T.length end) rest) == end
+           then rest else closing end (T.drop 2 rest)
+    squash = T.unlines . filter (not . T.null) . map (T.unwords . T.words) . T.lines
+           . entities
+    entities = T.replace "&amp;" "&" . T.replace "&lt;" "<" . T.replace "&gt;" ">"
+             . T.replace "&quot;" "\"" . T.replace "&#39;" "'" . T.replace "&nbsp;" " "
