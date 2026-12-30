@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings, OverloadedLabels, ScopedTypeVariables, MultiWayIf #-}
+{-# LANGUAGE CPP, OverloadedStrings, OverloadedLabels, ScopedTypeVariables, MultiWayIf #-}
 {-# OPTIONS_GHC -Wno-simplifiable-class-constraints #-}
 
 -- | Dropping a text file onto the message box puts its contents into the
@@ -20,7 +20,11 @@ import qualified GI.Gtk as Gtk
 import Network.URI (URI (..), URIAuth (..), parseURI, unEscapeString)
 import System.FilePath
 import System.IO
+#ifdef mingw32_HOST_OS
+import System.Directory (doesFileExist)
+#else
 import System.Posix.Files (getFileStatus, isRegularFile)
+#endif
 
 import Widgets (ui)
 
@@ -118,20 +122,39 @@ localPath uri = do
   u <- parseURI (T.unpack (T.strip uri))
   guard (uriScheme u == "file:")
   guard (maybe True ((`elem` ["", "localhost"]) . uriRegName) (uriAuthority u))
-  pure (unEscapeString (uriPath u))
+  onDisk (unEscapeString (uriPath u))
+
+-- | The path part of a file address, as a file name on this system.
+onDisk :: String -> Maybe FilePath
+#ifdef mingw32_HOST_OS
+-- Only paths on a drive letter. A network share would mean a connection.
+onDisk ('/' : drive : ':' : rest) | isAsciiLetter drive = Just (drive : ':' : rest)
+  where isAsciiLetter c = c `elem` (['a' .. 'z'] ++ ['A' .. 'Z'])
+onDisk _ = Nothing
+#else
+onDisk = Just
+#endif
+
+isFile :: FilePath -> IO Bool
+#ifdef mingw32_HOST_OS
+isFile = doesFileExist
+#else
+isFile path = isRegularFile <$> getFileStatus path  -- not a pipe or a device
+#endif
 
 -- | 'Left' says why the file was refused. 'room' is how many bytes still fit.
 readText :: Int -> FilePath -> IO (Either Text Text)
 readText room path = handle (\(_ :: IOException) -> pure (Left "couldn't be read.")) $ do
-  status <- getFileStatus path
-  if not (isRegularFile status) then pure (Left "isn't a file.") else do
+  regular <- isFile path
+  if not regular then pure (Left "isn't a file.") else do
     bytes <- withBinaryFile path ReadMode (\h -> B.hGet h (max 0 room + 1))
     pure $ if
       | B.length bytes > room ->
           Left ("doesn't fit: a message can hold "
                 <> T.pack (show (maxMessageBytes `div` 1024)) <> " KB.")
       | B.elem 0 bytes -> Left "isn't a text file."
-      | otherwise -> either (const (Left "isn't a UTF-8 text file.")) Right (decodeUtf8' bytes)
+      | otherwise -> either (const (Left "isn't a UTF-8 text file.")) (Right . unmarked) (decodeUtf8' bytes)
+  where unmarked t = maybe t id (T.stripPrefix "\xFEFF" t)  -- byte order mark
 
 -- | A chat's title: what you typed, leaving dropped files out. A message that
 -- is only files is named after them.

@@ -32,3 +32,13 @@ char *hermit_keyring_store(const char *secret)
     g_clear_error(&error);
     return message;
 }
+
+void hermit_free_message(char *message)
+{
+    g_free(message);
+}
+
+void hermit_wipe_secret(char *secret)
+{
+    secret_password_free(secret);
+}

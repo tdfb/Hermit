@@ -1,0 +1,8 @@
+packages: .
+
+-- The same library versions as the Linux build (Ubuntu 24.04), from a fixed
+-- snapshot of Hackage.
+index-state: 2026-10-01T00:00:00Z
+constraints:
+  gi-gtk == 3.0.41, gi-gdk == 3.0.28, haskell-gi == 0.26.7,
+  haskell-gi-base == 0.26.4, cryptonite == 0.30, memory == 0.18.0

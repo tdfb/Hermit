@@ -1,7 +1,8 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 
--- | The login keyring (GNOME Keyring on Ubuntu), through libsecret. It talks
--- to a service on this computer over D-Bus, not over the network.
+-- | Where the chat key is kept: the login keyring through libsecret on Linux
+-- (keyring.c), Credential Manager on Windows (keyring_win.c). Both are on this
+-- computer; neither uses the network.
 module Keyring (lookupSecret, storeSecret) where
 
 import Control.Exception
@@ -11,8 +12,8 @@ import Foreign.C.String
 
 foreign import ccall safe "hermit_keyring_lookup" c_lookup :: Ptr CString -> IO CString
 foreign import ccall safe "hermit_keyring_store" c_store :: CString -> IO CString
-foreign import ccall unsafe "g_free" c_free :: CString -> IO ()
-foreign import ccall unsafe "secret_password_free" c_wipe :: CString -> IO ()
+foreign import ccall unsafe "hermit_free_message" c_free :: CString -> IO ()
+foreign import ccall unsafe "hermit_wipe_secret" c_wipe :: CString -> IO ()
 
 check :: CString -> IO ()
 check message = unless (message == nullPtr) $ do

@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE CPP, OverloadedStrings #-}
 
 -- | Encryption for the saved chats. Each file is sealed with ChaCha20-Poly1305
 -- under a random key kept in your login keyring, so there is nothing to type and
@@ -24,7 +24,9 @@ import Data.Text.Encoding (encodeUtf8)
 import System.Directory
 import System.FilePath
 import System.IO.Error
+#ifndef mingw32_HOST_OS
 import System.Posix.Files (setFileMode)
+#endif
 
 import Keyring
 
@@ -39,11 +41,20 @@ writePrivate path bytes = do
   let dir = takeDirectory path
       tmp = path <.> "tmp"
   createDirectoryIfMissing True dir
-  setFileMode dir 0o700
+  ownerOnly 0o700 dir
   B.writeFile tmp ""
-  setFileMode tmp 0o600
+  ownerOnly 0o600 tmp
   B.writeFile tmp bytes
   renameFile tmp path
+
+-- | Close a file or folder to other users. On Windows the user profile, where
+-- these live, is already closed to them.
+ownerOnly :: Int -> FilePath -> IO ()
+#ifdef mingw32_HOST_OS
+ownerOnly _ _ = pure ()
+#else
+ownerOnly mode path = setFileMode path (fromIntegral mode)
+#endif
 
 -- | Lets a later run confirm that the keyring still holds the same key.
 checkFile :: IO FilePath
