@@ -87,7 +87,10 @@ used last.
   arrow beside Copy asks for a new reply. **Both replace the old reply**, so
   copy it first if you want to keep it.
 - Drop a text file on the chat area to put its contents in your message, where
-  you can see and trim what will be sent. Up to 100 KB per file, five at a time.
+  you can see and trim what will be sent. Up to 20 files at a time and 120 KB
+  in one message. A full 120 KB needs about 40k tokens of context
+  (`OLLAMA_CONTEXT_LENGTH=40960` for Ollama), and earlier messages in the chat
+  use the same space.
 - A reasoning model's thinking is folded under **Thought**.
 - **Export…** in a chat's menu saves it as a Markdown file. **That file is not
   encrypted**, though only your account can read it. A message holding images or

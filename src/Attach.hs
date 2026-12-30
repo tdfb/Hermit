@@ -13,7 +13,7 @@ import Data.GI.Base
 import Data.IORef
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (decodeUtf8')
+import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import qualified GI.Gdk as Gdk
 import qualified GI.GObject as GObject
 import qualified GI.Gtk as Gtk
@@ -24,12 +24,13 @@ import System.Posix.Files (getFileStatus, isRegularFile)
 
 import Widgets (ui)
 
--- | Roughly 25,000 tokens, which is already a lot for a local model.
-maxFileBytes :: Int
-maxFileBytes = 100 * 1024
+-- | Dropped files may take a message this far. It is about 30,000 tokens, which
+-- leaves a 40k context room for the reply.
+maxMessageBytes :: Int
+maxMessageBytes = 120 * 1024
 
 maxFiles :: Int
-maxFiles = 5
+maxFiles = 20
 
 -- | Files dropped on the message box, or anywhere on 'zone' around it, are
 -- added to the message. 'say' shows a short message to the user.
@@ -91,12 +92,24 @@ take' view say uris = do
     -- a link dragged from a browser is just text
     Nothing -> append (T.intercalate "\n" uris)
     Just paths -> do
-      when (length paths > maxFiles) $
-        say ("Only the first " <> T.pack (show maxFiles) <> " files were added.")
-      forM_ (take maxFiles paths) $ \path -> readText path >>= \result -> case result of
-        Left why -> say (T.pack (takeFileName path) <> " " <> why)
-        Right contents -> append (fenced path contents)
+      refused <- forM (take maxFiles paths) $ \file -> do
+        (start, end) <- #getBounds buffer
+        used <- B.length . encodeUtf8 <$> #getText buffer start end False
+        result <- readText (maxMessageBytes - used) file
+        case result of
+          Left why -> pure [T.pack (takeFileName file) <> " " <> why]
+          Right contents -> append (fenced file contents) >> pure []
+      say $ T.intercalate " " $
+        [ "Only the first " <> T.pack (show maxFiles) <> " files were read."
+        | length paths > maxFiles ]
+        ++ summary (concat refused)
   #grabFocus view
+
+-- One line however many files were refused.
+summary :: [Text] -> [Text]
+summary whys
+  | length whys <= 3 = whys
+  | otherwise = take 3 whys ++ ["And " <> T.pack (show (length whys - 3)) <> " more weren't added."]
 
 localPath :: Text -> Maybe FilePath
 localPath uri = do
@@ -105,15 +118,16 @@ localPath uri = do
   guard (maybe True ((`elem` ["", "localhost"]) . uriRegName) (uriAuthority u))
   pure (unEscapeString (uriPath u))
 
--- | 'Left' says why the file was refused.
-readText :: FilePath -> IO (Either Text Text)
-readText path = handle (\(_ :: IOException) -> pure (Left "couldn't be read.")) $ do
+-- | 'Left' says why the file was refused. 'room' is how many bytes still fit.
+readText :: Int -> FilePath -> IO (Either Text Text)
+readText room path = handle (\(_ :: IOException) -> pure (Left "couldn't be read.")) $ do
   status <- getFileStatus path
   if not (isRegularFile status) then pure (Left "isn't a file.") else do
-    bytes <- withBinaryFile path ReadMode (\h -> B.hGet h (maxFileBytes + 1))
+    bytes <- withBinaryFile path ReadMode (\h -> B.hGet h (max 0 room + 1))
     pure $ if
-      | B.length bytes > maxFileBytes ->
-          Left ("is larger than " <> T.pack (show (maxFileBytes `div` 1024)) <> " KB.")
+      | B.length bytes > room ->
+          Left ("doesn't fit: a message can hold "
+                <> T.pack (show (maxMessageBytes `div` 1024)) <> " KB.")
       | B.elem 0 bytes -> Left "isn't a text file."
       | otherwise -> either (const (Left "isn't a UTF-8 text file.")) Right (decodeUtf8' bytes)
 
