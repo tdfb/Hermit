@@ -21,6 +21,7 @@ jobs:
           msystem: CLANG64
           update: true
           install: >-
+            binutils
             mingw-w64-clang-x86_64-gtk3
             mingw-w64-clang-x86_64-gobject-introspection
             mingw-w64-clang-x86_64-pkgconf

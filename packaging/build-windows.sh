@@ -17,13 +17,31 @@ cp -r "$root/lib/gdk-pixbuf-2.0" "$out/lib/"
 find "$out/lib" -name '*.a' -delete
 cp packaging/windows-settings.ini "$out/etc/gtk-3.0/settings.ini"
 
-# The libraries of the program and of the image loaders
-for file in "$out/hermit.exe" $(find "$out/lib" -name '*.dll'); do
-    ldd "$file"
-done | awk -v root="$root/bin/" 'index($3, root) == 1 { print $3 }' | sort -u > dist/dlls.txt
-while read -r dll; do
-    cp "$dll" "$out/"
-done < dist/dlls.txt
+# The libraries of the program and of the image loaders, and theirs in turn,
+# read from each file's import table. Whatever isn't Windows' own must come from
+# MSYS2; anything found in neither place stops the build.
+system=$(cygpath -S)
+: > dist/dlls.txt
+pending="$out/hermit.exe $(find "$out/lib" -name '*.dll')"
+while [ -n "$pending" ]; do
+    found=
+    for file in $pending; do
+        for name in $(objdump -p "$file" | awk '/DLL Name:/ { print $3 }'); do
+            [ -f "$out/$name" ] && continue
+            if [ -f "$root/bin/$name" ]; then
+                cp "$root/bin/$name" "$out/$name"
+                echo "$root/bin/$name" >> dist/dlls.txt
+                found="$found $out/$name"
+            elif [ -f "$system/$name" ] || [ "${name#api-ms-win-}" != "$name" ]; then
+                :
+            else
+                echo "::error::$name, needed by ${file#$out/}, was not found" >&2
+                exit 1
+            fi
+        done
+    done
+    pending=$found
+done
 
 # Their licences, and ours
 cp LICENSE "$out/share/licenses/hermit-LICENSE"
