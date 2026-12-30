@@ -5,6 +5,7 @@
 module Main (main) where
 
 import Control.Monad
+import qualified Data.ByteString as B
 import qualified Data.Text as T
 import System.Directory
 import System.Exit
@@ -25,7 +26,8 @@ main = do
   forM_ [top </> "src", top </> ".git", outside] (createDirectoryIfMissing True)
   writeFile (outside </> "secret.txt") "SECRET"
   writeFile (top </> "src" </> "main.py") "INSIDE\n"
-  writeFile (top </> "crlf.txt") "one\r\ntwo\r\n"
+  -- as bytes: on Windows, writeFile would add a second CR
+  B.writeFile (top </> "crlf.txt") "one\r\ntwo\r\n"
   writeFile (top </> ".env") "SECRET"
   writeFile (top </> ".git" </> "config") "SECRET"
   writeFile (top </> "long.txt") (unlines (map show [1 .. 20000 :: Int]))
