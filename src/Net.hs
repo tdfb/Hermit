@@ -8,10 +8,11 @@
 -- Neither one uses proxy environment variables or follows redirects.
 module Net
   ( newLocal, newWeb
-  , listModels, streamChat, Event (..), Reply (..), ToolCall (..)
+  , listModels, contextLength, streamChat, Event (..), Reply (..), ToolCall (..)
   , parseWebUrl, showUrl, urlHost, fetchUrl
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Exception (handle)
 import Control.Monad (when)
 import Data.Aeson
@@ -59,25 +60,60 @@ listModels mgr port = handle (\(_ :: HttpException) -> pure []) $ do
   where
     usable m = not (any (`T.isSuffixOf` m) [":cloud", "-cloud"] || "embed" `T.isInfixOf` m)
 
+-- | The context length the loaded model is running with, if the server says.
+-- Each kind of server has its own address for it.
+contextLength :: Manager -> Int -> Text -> IO (Maybe Int)
+contextLength mgr port model =
+  firstOf [ ask "/api/ps" ollama, ask "/api/v1/models" lmStudio, ask "/props" llamaServer ]
+  where
+    firstOf [] = pure Nothing
+    firstOf (x : xs) = x >>= maybe (firstOf xs) (pure . Just)
+    ask :: String -> (Value -> Parser Int) -> IO (Maybe Int)
+    ask endpoint parser = handle (\(_ :: HttpException) -> pure Nothing) $ do
+      req <- localRequest port endpoint
+      res <- timeout 2000000 (httpLbs req mgr)
+      pure $ do
+        n <- res >>= decode . responseBody >>= parseMaybe parser
+        if n > 0 then Just n else Nothing
+    ollama = withObject "ps" $ \o -> o .: "models" >>= pick (\m -> do
+      name <- m .: "name"
+      other <- m .:? "model" .!= name
+      if model `elem` [name, other] then m .: "context_length" else fail "another model")
+    lmStudio = withObject "models" $ \o -> o .: "models" >>= pick (\m -> do
+      key <- m .:? "key" .!= ""
+      m .: "loaded_instances" >>= pick (\i -> do
+        ident <- i .: "id"
+        if model `elem` [key, ident] then i .: "config" >>= (.: "context_length")
+        else fail "another model"))
+    llamaServer = withObject "props" $ \o -> o .: "default_generation_settings" >>= (.: "n_ctx")
+    -- the first entry the function accepts
+    pick :: (Object -> Parser a) -> [Object] -> Parser a
+    pick f = foldr (\x rest -> f x <|> rest) (fail "not found")
+
 data ToolCall = ToolCall { callId, callName, callArgs :: Text }
-data Reply = Reply { replyText :: Text, replyCalls :: [ToolCall] }
+data Reply = Reply
+  { replyText :: Text
+  , replyCalls :: [ToolCall]
+  , replyPrompt :: Maybe Int  -- ^ tokens the server says it was sent, if it says
+  }
 data Event = Thinking Text | Chunk Text
 
 -- One streamed piece of a reply.
-data Delta = Delta { dText, dThought :: Text, dCalls :: [(Int, ToolCall)] }
+data Delta = Delta { dText, dThought :: Text, dCalls :: [(Int, ToolCall)], dPrompt :: Maybe Int }
 
 parseDelta :: Value -> Parser Delta
 parseDelta = withObject "chunk" $ \o -> do
   choices <- o .:? "choices" .!= []
+  prompt <- o .:? "usage" >>= maybe (pure Nothing) (withObject "usage" (.:? "prompt_tokens"))
   case choices of
-    [] -> pure (Delta "" "" [])
+    [] -> pure (Delta "" "" [] prompt)
     (c : _) -> do
       d <- c .:? "delta" .!= mempty
       text <- d .:? "content" .!= ""
       r1 <- d .:? "reasoning" .!= ""
       r2 <- d .:? "reasoning_content" .!= ""
       calls <- d .:? "tool_calls" .!= [] >>= mapM call
-      pure (Delta text (r1 <> r2) calls)
+      pure (Delta text (r1 <> r2) calls prompt)
   where
     call = withObject "tool_call" $ \t -> do
       i <- t .:? "index" .!= 0
@@ -111,35 +147,35 @@ streamChat mgr port body emit = do
   withResponse req mgr $ \res ->
     if statusCode (responseStatus res) /= 200
       then Left . utf8 . BL.toStrict <$> brReadSome (responseBody res) 2000
-      else go (responseBody res) "" [] []
+      else go (responseBody res) "" [] [] Nothing
   where
     -- texts and calls are accumulated newest first
-    go reader buf texts calls = do
+    go reader buf texts calls prompt = do
       chunk <- brRead reader
       let parts = BC.split '\n' (buf <> chunk)
           (complete, rest)
             | B.null chunk || null parts = (parts, "")
             | otherwise = (init parts, last parts)
-          step [] ts cs
-            | B.null chunk = done ts cs
-            | otherwise = go reader rest ts cs
-          step (l : more) ts cs = case BC.strip <$> BC.stripPrefix "data:" l of
-            Nothing -> step more ts cs
-            Just "[DONE]" -> done ts cs
+          step [] ts cs p
+            | B.null chunk = done ts cs p
+            | otherwise = go reader rest ts cs p
+          step (l : more) ts cs p = case BC.strip <$> BC.stripPrefix "data:" l of
+            Nothing -> step more ts cs p
+            Just "[DONE]" -> done ts cs p
             Just raw -> case decodeStrict raw of
-              Nothing -> step more ts cs
+              Nothing -> step more ts cs p
               Just v
                 | Just err <- parseMaybe (withObject "error" (.: "error")) v ->
                     pure (Left (utf8 (BL.toStrict (encode (err :: Value)))))
                 | otherwise -> case parseMaybe parseDelta v of
-                    Nothing -> step more ts cs
+                    Nothing -> step more ts cs p
                     Just d -> do
                       when (not (T.null (dThought d))) (emit (Thinking (dThought d)))
                       when (not (T.null (dText d))) (emit (Chunk (dText d)))
-                      step more (dText d : ts) (foldl merge cs (dCalls d))
-      step complete texts calls
+                      step more (dText d : ts) (foldl merge cs (dCalls d)) (dPrompt d <|> p)
+      step complete texts calls prompt
 
-    done ts cs = pure (Right (Reply (T.concat (reverse ts)) (number (reverse (map snd cs)))))
+    done ts cs p = pure (Right (Reply (T.concat (reverse ts)) (number (reverse (map snd cs))) p))
     number cs = [ if T.null (callId c) then c { callId = "call_" <> T.pack (show n) } else c
                 | (n, c) <- zip [0 :: Int ..] cs ]
 

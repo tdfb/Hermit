@@ -39,6 +39,7 @@ data Chat = Chat
   , chatTime :: UTCTime     -- ^ last activity
   , chatHistory :: [Value]  -- ^ what the model is sent: finished exchanges only
   , chatLog :: [Entry]      -- ^ what you see
+  , chatTemporary :: Bool   -- ^ never written to disk
   }
 
 instance ToJSON Entry where
@@ -60,7 +61,7 @@ newChat :: IO Chat
 newChat = do
   now <- getCurrentTime
   let ident = T.pack (formatTime defaultTimeLocale "%Y%m%d-%H%M%S-%q" now)
-  pure (Chat ident "" now [] [])
+  pure (Chat ident "" now [] [] False)
 
 magic :: B.ByteString
 magic = "HERMITC1"
@@ -78,7 +79,7 @@ decodeChat :: Text -> B.ByteString -> Maybe Chat
 decodeChat ident bytes = do
   v <- decodeStrict bytes
   case fromJSON v of
-    Success (Saved title time history entries) -> Just (Chat ident title time history entries)
+    Success (Saved title time history entries) -> Just (Chat ident title time history entries False)
     Error _ -> Nothing
 
 readChat :: Key -> Text -> IO (Maybe Chat)
@@ -139,7 +140,7 @@ instance FromJSON Saved where
     Saved <$> o .: "title" <*> o .: "time" <*> o .: "history" <*> o .: "log"
 
 saveChat :: Key -> Chat -> IO ()
-saveChat key c = do
+saveChat key c = unless (chatTemporary c) $ do
   path <- chatFile (chatId c)
   sealed <- seal key (context (chatId c)) $ BL.toStrict $ encode $ object
     [ "title" .= chatTitle c, "time" .= chatTime c

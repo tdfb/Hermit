@@ -79,16 +79,32 @@ used last.
 | Key | Does |
 | --- | --- |
 | Ctrl+N | new chat |
+| Ctrl+Shift+N | temporary chat: never saved, gone once you leave it |
 | Ctrl+K | search chats |
 | Ctrl+B | show or hide the sidebar |
+| Ctrl and + or − | larger or smaller text (Ctrl+0 for normal) |
 | Esc | stop a reply, or cancel an edit |
 
 - The pencil under your last message lets you change it and send it again. The
   arrow beside Copy asks for a new reply. **Both replace the old reply**, so
   copy it first if you want to keep it.
 - Drop a text file on the chat area to put its contents in your message, where
-  you can see and trim what will be sent. Up to 100 KB per file, five at a time.
+  you can see and trim what will be sent. Up to 20 files at a time and 120 KB
+  in one message. A full 120 KB needs about 40k tokens of context
+  (`OLLAMA_CONTEXT_LENGTH=40960` for Ollama), and earlier messages in the chat
+  use the same space.
 - A reasoning model's thinking is folded under **Thought**.
+- When a chat is near the limit of the model's context, a line above the message
+  box says so. It appears once the model has answered at least once since
+  Hermit started, and needs a server that reports its context length (Ollama,
+  LM Studio or llama-server). The count is an estimate.
+- For **standing instructions** sent with every chat, put them in a plain text
+  file, up to 8000 characters. It isn't encrypted.
+
+  ```sh
+  mkdir -p ~/.config/hermit
+  echo "Answer in Portuguese." > ~/.config/hermit/instructions.txt
+  ```
 - **Export…** in a chat's menu saves it as a Markdown file. **That file is not
   encrypted**, though only your account can read it. A message holding images or
   HTML is written as a code block, so opening the file loads nothing from the
@@ -116,7 +132,8 @@ over, delete `~/.local/share/hermit`.
   open this one.
 - Plain-text chats from an earlier build are encrypted the first time you open
   Hermit. Their old contents may still be recoverable from the disk.
-- The theme and last model (in `~/.config/hermit`) are not encrypted.
+- Preferences in `~/.config/hermit` (theme, last model, text and window size)
+  are not encrypted.
 
 This keeps your chats from other user accounts and from someone who copies the
 files or removes the disk. It does **not** protect them from anyone using your
@@ -137,7 +154,8 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Net.hs` | every network connection |
 | `src/Agent.hs` | the tool loop and permission check |
 | `src/Store.hs` | saved chats |
-| `src/Attach.hs` | dropped files |
+| `src/Attach.hs` | dropped files and chat titles |
+| `src/Context.hs` | the context warning |
 | `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |
 | `src/Keyring.hs`, `src/keyring.c` | the login keyring |
@@ -147,7 +165,8 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Think.hs` | `<think>` tags |
 | `src/Widgets.hs` | dialogs and GTK helpers |
 | `src/Theme.hs` | layout styling and colours |
-| `src/Settings.hs` | the theme and last model |
+| `src/Settings.hs` | small preferences such as the theme and last model |
+| `src/Sizing.hs` | text size and window size |
 
 ## License
 
