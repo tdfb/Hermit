@@ -1,0 +1,138 @@
+{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
+{-# OPTIONS_GHC -Wno-simplifiable-class-constraints #-}
+
+-- | Turns a reply's Markdown into widgets. All model text is escaped, links are
+-- shown as plain text and images are never loaded, so nothing here can open a
+-- connection.
+module Markdown (renderMarkdown) where
+
+import CMarkGFM
+import Control.Monad
+import Data.GI.Base
+import Data.Int (Int32)
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified GI.Gtk as Gtk
+
+import Widgets
+
+data Place = Place { depth :: Int32, quoted :: Bool }
+
+data Block
+  = Prose Place Text            -- ^ Pango markup
+  | Code Place Text Text        -- ^ language, source
+  | Table Place [[Text]]        -- ^ rows of markup; the first is the header
+  | Divider
+
+parse :: Text -> [Block]
+parse = block (Place 0 False) . commonmarkToNode [] [extTable, extStrikethrough, extAutolink]
+
+block :: Place -> Node -> [Block]
+block place node@(Node _ kind kids) = case kind of
+  DOCUMENT -> concatMap (block place) kids
+  PARAGRAPH -> [Prose place (inlines kids)]
+  HEADING level ->
+    let size = case level of 1 -> "x-large"; 2 -> "large"; _ -> "medium"
+    in [Prose place ("<span size=\"" <> size <> "\" weight=\"bold\">" <> inlines kids <> "</span>")]
+  BLOCK_QUOTE -> concatMap (block place { quoted = True }) kids
+  CODE_BLOCK info source -> [Code place (T.takeWhile (/= ' ') info) (T.dropWhileEnd (== '\n') source)]
+  LIST attrs -> concat (zipWith (item place attrs) [listStart attrs ..] kids)
+  THEMATIC_BREAK -> [Divider]
+  HTML_BLOCK raw -> [Prose place (escape (T.strip raw))]
+  TABLE _ -> [Table place [ [ inlines cell | Node _ _ cell <- cells ] | Node _ _ cells <- kids ]]
+  _ -> [Prose place (inline node)]
+
+-- A list item: its marker goes in front of its first paragraph.
+item :: Place -> ListAttributes -> Int -> Node -> [Block]
+item place attrs number (Node _ _ kids) =
+  case concatMap (block inner) kids of
+    Prose p first : rest -> Prose p (marker <> first) : rest
+    rest -> Prose inner marker : rest
+  where
+    inner = place { depth = depth place + 1 }
+    marker = case listType attrs of
+      BULLET_LIST -> "•  "
+      ORDERED_LIST -> T.pack (show number) <> ".  "
+
+inlines :: [Node] -> Text
+inlines = T.concat . map inline
+
+inline :: Node -> Text
+inline (Node _ kind kids) = case kind of
+  TEXT t -> escape t
+  SOFTBREAK -> "\n"
+  LINEBREAK -> "\n"
+  CODE t -> tag "tt" (escape t)
+  EMPH -> tag "i" (inlines kids)
+  STRONG -> tag "b" (inlines kids)
+  STRIKETHROUGH -> tag "s" (inlines kids)
+  LINK url _ -> let shown = inlines kids
+                in if shown == escape url then shown else shown <> " (" <> escape url <> ")"
+  IMAGE url _ -> "[image: " <> inlines kids <> " " <> escape url <> "]"
+  HTML_INLINE t -> escape t
+  _ -> inlines kids
+  where tag name body = "<" <> name <> ">" <> body <> "</" <> name <> ">"
+
+escape :: Text -> Text
+escape = T.concatMap one . T.filter (\c -> c >= ' ' || c == '\n' || c == '\t')
+  where one '&' = "&amp;"
+        one '<' = "&lt;"
+        one '>' = "&gt;"
+        one '"' = "&quot;"
+        one '\'' = "&#39;"
+        one c = T.singleton c
+
+---------------------------------------------------------------- widgets
+
+renderMarkdown :: Text -> IO [Gtk.Widget]
+renderMarkdown = mapM widget . parse . T.filter (/= '\0')
+
+markupLabel :: Text -> IO Gtk.Label
+markupLabel markup = do
+  l <- label ""
+  #setMarkup l markup
+  set l [#selectable := True]
+  pure l
+
+placed :: Gtk.IsWidget w => Place -> w -> IO Gtk.Widget
+placed place w = do
+  Gtk.widgetSetMarginStart w (22 * depth place)
+  when (quoted place) $ styled "quote" w
+  Gtk.toWidget w
+
+-- Long lines scroll sideways inside their own box.
+sideways :: Gtk.IsWidget w => w -> IO Gtk.ScrolledWindow
+sideways child = do
+  s <- new Gtk.ScrolledWindow
+    [#vscrollbarPolicy := Gtk.PolicyTypeNever, #propagateNaturalHeight := True]
+  #add s child
+  pure s
+
+widget :: Block -> IO Gtk.Widget
+widget (Prose place markup) = markupLabel markup >>= placed place
+widget Divider = new Gtk.Separator [#orientation := Gtk.OrientationHorizontal] >>= Gtk.toWidget
+widget (Code place language source) = do
+  box <- new Gtk.Box [#orientation := Gtk.OrientationVertical]
+  styled "code" box
+  header <- new Gtk.Box [#orientation := Gtk.OrientationHorizontal]
+  name <- new Gtk.Label [#label := if T.null language then "code" else language, #xalign := 0]
+  styled "codelang" name
+  copy <- copyButton (pure source)
+  #packStart header name True True 0
+  #packStart header copy False False 0
+  body <- new Gtk.Label [#label := source, #selectable := True, #xalign := 0, #yalign := 0]
+  styled "codetext" body
+  scroll <- sideways body
+  #packStart box header False False 0
+  #packStart box scroll False False 0
+  placed place box
+widget (Table place rows) = do
+  grid <- new Gtk.Grid [#columnSpacing := 20, #rowSpacing := 6]
+  styled "table" grid
+  forM_ (zip [0 ..] rows) $ \(y, cells) ->
+    forM_ (zip [0 ..] cells) $ \(x, markup) -> do
+      cell <- markupLabel (if y == 0 then "<b>" <> markup <> "</b>" else markup)
+      set cell [#maxWidthChars := 40, #valign := Gtk.AlignStart]
+      #attach grid cell x y 1 1
+  set grid [#halign := Gtk.AlignStart]
+  placed place grid  -- cells wrap, so no scrolling box is needed

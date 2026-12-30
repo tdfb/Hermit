@@ -1,25 +1,27 @@
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 
--- | Saved chats: one JSON file each in ~/.local/share/hermit/chats,
--- readable only by you. Nothing here touches the network.
+-- | Saved chats: one encrypted file each in ~/.local/share/hermit/chats.
+-- Nothing here touches the network.
 module Store
   ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat
   ) where
 
 import Control.Exception (IOException, handle)
 import Control.Monad
-import Data.Aeson
+import Data.Aeson hiding (Key)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, isJust)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Text.Encoding (encodeUtf8)
 import Data.Time
 import System.Directory
 import System.FilePath
-import System.Posix.Files (setFileMode)
+
+import Vault
 
 -- | One thing shown in the transcript.
 data Entry
@@ -55,29 +57,62 @@ newChat = do
   let ident = T.pack (formatTime defaultTimeLocale "%Y%m%d-%H%M%S-%q" now)
   pure (Chat ident "" now [] [])
 
+magic :: B.ByteString
+magic = "HERMITC1"
+
+context :: Text -> B.ByteString
+context ident = "chat:" <> encodeUtf8 ident
+
 chatDir :: IO FilePath
-chatDir = getXdgDirectory XdgData ("hermit" </> "chats")
+chatDir = (</> "chats") <$> dataDir
 
 chatFile :: Text -> IO FilePath
-chatFile ident = (</> T.unpack ident <.> "json") <$> chatDir
+chatFile ident = (</> T.unpack ident <.> "chat") <$> chatDir
 
--- | Newest first. Files that can't be read are skipped, not deleted.
-loadChats :: IO [Chat]
-loadChats = handle (\(_ :: IOException) -> pure []) $ do
+decodeChat :: Text -> B.ByteString -> Maybe Chat
+decodeChat ident bytes = do
+  v <- decodeStrict bytes
+  case fromJSON v of
+    Success (Saved title time history entries) -> Just (Chat ident title time history entries)
+    Error _ -> Nothing
+
+readChat :: Key -> Text -> IO (Maybe Chat)
+readChat key ident = handle (\(_ :: IOException) -> pure Nothing) $ do
+  (header, body) <- B.splitAt (B.length magic) <$> (chatFile ident >>= B.readFile)
+  pure $ do
+    guard (header == magic)
+    unseal key (context ident) body >>= decodeChat ident
+
+-- | Returns the chats, newest first, and how many files couldn't be opened.
+-- Those are left alone.
+loadChats :: Key -> IO ([Chat], Int)
+loadChats key = handle (\(_ :: IOException) -> pure ([], 0)) $ do
   dir <- chatDir
   exists <- doesDirectoryExist dir
+  when exists $ encryptOldChats key dir
   names <- if exists then listDirectory dir else pure []
-  chats <- forM [ n | n <- names, takeExtension n == ".json" ] $ \name ->
-    handle (\(_ :: IOException) -> pure Nothing) $ do
-      bytes <- B.readFile (dir </> name)
-      pure $ do
-        v <- decodeStrict bytes
-        parse (T.pack (takeBaseName name)) v
-  pure (sortOn (Down . chatTime) (catMaybes chats))
-  where
-    parse ident v = case fromJSON v of
-      Success (Saved title time history entries) -> Just (Chat ident title time history entries)
-      Error _ -> Nothing
+  chats <- forM [ n | n <- names, takeExtension n `elem` [".chat", ".json"] ] $ \name ->
+    if takeExtension name == ".chat"
+      then readChat key (T.pack (takeBaseName name))
+      else pure Nothing  -- an old file that couldn't be converted
+  let good = catMaybes chats
+  pure (sortOn (Down . chatTime) good, length chats - length good)
+
+-- | Earlier builds saved plain JSON. Encrypt those, and remove each original
+-- only once its encrypted copy has been read back.
+encryptOldChats :: Key -> FilePath -> IO ()
+encryptOldChats key dir = do
+  names <- listDirectory dir
+  forM_ names $ \name -> handle (\(_ :: IOException) -> pure ()) $ do
+    let path = dir </> name
+        ident = T.pack (takeBaseName name)
+    when (".json.tmp" == takeExtensions name) $ removeFile path
+    when (takeExtension name == ".json") $ do
+      old <- decodeChat ident <$> B.readFile path
+      forM_ old $ \chat -> do
+        saveChat key chat
+        copy <- readChat key ident
+        when (isJust copy) $ removeFile path
 
 data Saved = Saved Text UTCTime [Value] [Entry]
 
@@ -85,19 +120,13 @@ instance FromJSON Saved where
   parseJSON = withObject "chat" $ \o ->
     Saved <$> o .: "title" <*> o .: "time" <*> o .: "history" <*> o .: "log"
 
--- | Written to a temporary file first, so a crash can't leave half a chat.
-saveChat :: Chat -> IO ()
-saveChat c = do
-  dir <- chatDir
-  createDirectoryIfMissing True dir
-  setFileMode dir 0o700
+saveChat :: Key -> Chat -> IO ()
+saveChat key c = do
   path <- chatFile (chatId c)
-  let tmp = path <.> "tmp"
-  BL.writeFile tmp $ encode $ object
+  sealed <- seal key (context (chatId c)) $ BL.toStrict $ encode $ object
     [ "title" .= chatTitle c, "time" .= chatTime c
     , "history" .= chatHistory c, "log" .= chatLog c ]
-  setFileMode tmp 0o600
-  renameFile tmp path
+  writePrivate path (magic <> sealed)
 
 deleteChat :: Text -> IO ()
 deleteChat ident = chatFile ident >>= \path -> doesFileExist path >>= (`when` removeFile path)

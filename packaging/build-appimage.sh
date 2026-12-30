@@ -27,7 +27,10 @@ rm -rf "$app"
 mkdir -p "$app/usr/bin" "$app/usr/lib" "$app/usr/share/doc/hermit"
 cp build/hermit "$app/usr/bin/"
 
-for pair in libgmp.so.10:libgmp10 libffi.so.8:libffi8 libgirepository-1.0.so.1:libgirepository-1.0-1; do
+cmark=0.29.0.gfm.6
+for pair in libgmp.so.10:libgmp10 libffi.so.8:libffi8 libgirepository-1.0.so.1:libgirepository-1.0-1 \
+    "libcmark-gfm.so.$cmark:libcmark-gfm$cmark" \
+    "libcmark-gfm-extensions.so.$cmark:libcmark-gfm-extensions$cmark"; do
     lib=${pair%:*} pkg=${pair#*:}
     path=$(ldd build/hermit | awk -v lib="$lib" '$1 == lib { print $3 }')
     [ -n "$path" ] || { echo "cannot find $lib" >&2; exit 1; }
