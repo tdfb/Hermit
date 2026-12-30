@@ -82,6 +82,7 @@ used last.
 | Ctrl+Shift+N | temporary chat: never saved, gone once you leave it |
 | Ctrl+K | search chats |
 | Ctrl+B | show or hide the sidebar |
+| Ctrl and + or − | larger or smaller text (Ctrl+0 for normal) |
 | Esc | stop a reply, or cancel an edit |
 
 - The pencil under your last message lets you change it and send it again. The
@@ -131,7 +132,8 @@ over, delete `~/.local/share/hermit`.
   open this one.
 - Plain-text chats from an earlier build are encrypted the first time you open
   Hermit. Their old contents may still be recoverable from the disk.
-- The theme and last model (in `~/.config/hermit`) are not encrypted.
+- Preferences in `~/.config/hermit` (theme, last model, text and window size)
+  are not encrypted.
 
 This keeps your chats from other user accounts and from someone who copies the
 files or removes the disk. It does **not** protect them from anyone using your
@@ -163,7 +165,8 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Think.hs` | `<think>` tags |
 | `src/Widgets.hs` | dialogs and GTK helpers |
 | `src/Theme.hs` | layout styling and colours |
-| `src/Settings.hs` | the theme and last model |
+| `src/Settings.hs` | small preferences such as the theme and last model |
+| `src/Sizing.hs` | text size and window size |
 
 ## License
 

@@ -29,6 +29,7 @@ import Context
 import Export
 import Net (contextLength, listModels, newLocal, newWeb)
 import Settings
+import Sizing
 import Store
 import Theme
 import Think
@@ -81,6 +82,7 @@ data App = App
   , vault :: Key                     -- encrypts the saved chats
   , worker :: IORef (Maybe ThreadId)
   , local, web :: Manager
+  , textSize :: Int -> IO ()         -- larger (1), smaller (-1), normal (0)
   }
 
 -- | A reply while it streams in.
@@ -136,7 +138,8 @@ vbox n = new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := n]
 
 build :: (Text -> IO ()) -> Key -> [Chat] -> IO App
 build apply key savedChats = do
-  win <- new Gtk.Window [#title := "Hermit", #defaultWidth := 1040, #defaultHeight := 680]
+  win <- new Gtk.Window [#title := "Hermit"]
+  rememberSize win
   whole <- hbox 0
   #add win whole
 
@@ -263,7 +266,7 @@ build apply key savedChats = do
            <*> newIORef False
            <*> newIORef [] <*> newIORef ("", 0) <*> newIORef ""
            <*> pure key <*> newIORef Nothing
-           <*> newLocal <*> newWeb
+           <*> newLocal <*> newWeb <*> newTextSizer
 
   -- theme picker
   saved <- loadTheme
@@ -308,7 +311,8 @@ build apply key savedChats = do
   acceptFileDrops text main' (#setText info) (checkContext app)
   pure app
 
--- | Ctrl+N new chat (with Shift, a temporary one), Ctrl+K search, Ctrl+B sidebar, Esc stop or cancel.
+-- | Ctrl+N new chat (with Shift, a temporary one), Ctrl+K search, Ctrl+B sidebar,
+-- Ctrl+plus, minus and 0 text size, Esc stop or cancel.
 shortcut :: App -> Gdk.EventKey -> IO Bool
 shortcut app event = do
   pressed <- get event #keyval >>= Gdk.keyvalToLower
@@ -325,6 +329,9 @@ shortcut app event = do
     Gdk.KEY_n | ctrl -> done $ when (running == Nothing) (startNew app)
     Gdk.KEY_k | ctrl -> done $ showBar app True >> #grabFocus (search app)
     Gdk.KEY_b | ctrl -> done $ get (sidebar app) #visible >>= showBar app . not
+    k | control, k `elem` [Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add] -> done $ textSize app 1
+      | control, k `elem` [Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract] -> done $ textSize app (-1)
+      | control, k `elem` [Gdk.KEY_0, Gdk.KEY_KP_0] -> done $ textSize app 0
     Gdk.KEY_Escape
       | running /= Nothing -> done $ stop app
       | edit /= Nothing -> done $ cancelEdit app
