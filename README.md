@@ -79,6 +79,7 @@ used last.
 | Key | Does |
 | --- | --- |
 | Ctrl+N | new chat |
+| Ctrl+Shift+N | temporary chat: never saved, gone once you leave it |
 | Ctrl+K | search chats |
 | Ctrl+B | show or hide the sidebar |
 | Esc | stop a reply, or cancel an edit |
@@ -92,6 +93,17 @@ used last.
   (`OLLAMA_CONTEXT_LENGTH=40960` for Ollama), and earlier messages in the chat
   use the same space.
 - A reasoning model's thinking is folded under **Thought**.
+- When a chat is near the limit of the model's context, a line above the message
+  box says so. It appears once the model has answered at least once since
+  Hermit started, and needs a server that reports its context length (Ollama,
+  LM Studio or llama-server). The count is an estimate.
+- For **standing instructions** sent with every chat, put them in a plain text
+  file, up to 8000 characters. It isn't encrypted.
+
+  ```sh
+  mkdir -p ~/.config/hermit
+  echo "Answer in Portuguese." > ~/.config/hermit/instructions.txt
+  ```
 - **Export…** in a chat's menu saves it as a Markdown file. **That file is not
   encrypted**, though only your account can read it. A message holding images or
   HTML is written as a code block, so opening the file loads nothing from the
@@ -140,7 +152,8 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Net.hs` | every network connection |
 | `src/Agent.hs` | the tool loop and permission check |
 | `src/Store.hs` | saved chats |
-| `src/Attach.hs` | dropped files |
+| `src/Attach.hs` | dropped files and chat titles |
+| `src/Context.hs` | the context warning |
 | `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |
 | `src/Keyring.hs`, `src/keyring.c` | the login keyring |

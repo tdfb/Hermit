@@ -25,8 +25,9 @@ import Text.Read (readMaybe)
 
 import Agent
 import Attach
+import Context
 import Export
-import Net (listModels, newLocal, newWeb)
+import Net (contextLength, listModels, newLocal, newWeb)
 import Settings
 import Store
 import Theme
@@ -54,6 +55,7 @@ data App = App
   , chatList :: Gtk.ListBox
   , rows :: IORef [Maybe Text]        -- chat id of each list row; Nothing for headings
   -- conversation
+  , temporaryMark :: Gtk.Label
   , picker :: Gtk.ComboBoxText
   , welcomeTop, welcomeBottom :: Gtk.Box
   , welcome :: Gtk.Label
@@ -73,6 +75,9 @@ data App = App
   , offered :: IORef [IO ()]          -- removes the retry and edit buttons now shown
   , editing :: IORef (Maybe Text)     -- while editing: what was in the box before
   , picking :: IORef Bool             -- the program, not you, is changing the model
+  , contexts :: IORef [((Int, Text), Int)]  -- context length each model last ran with
+  , measured :: IORef (Text, Int)     -- chat id and its size by the server's count
+  , warned :: IORef Text              -- the context warning now shown
   , vault :: Key                     -- encrypts the saved chats
   , worker :: IORef (Maybe ThreadId)
   , local, web :: Manager
@@ -143,7 +148,7 @@ build apply key savedChats = do
   hideBar <- iconButton "open-menu-symbolic" "Hide sidebar"
   #packStart header brand True True 0
   #packStart header hideBar False False 0
-  fresh <- iconButton "document-new-symbolic" "New chat"
+  fresh <- iconButton "document-new-symbolic" "New chat (Ctrl+N). Ctrl+Shift+N: temporary chat, not saved"
   set fresh [#name := "newchat", #label := "New Chat", #xalign := 0]
   find <- new Gtk.SearchEntry [#placeholderText := "Search"]
   listScroll <- new Gtk.ScrolledWindow [#hscrollbarPolicy := Gtk.PolicyTypeNever]
@@ -167,6 +172,9 @@ build apply key savedChats = do
   combo <- new Gtk.ComboBoxText []
   #packStart top reveal False False 0
   #packStart top combo False False 0
+  mark <- new Gtk.Label [#label := "Temporary chat · not saved", #noShowAll := True]
+  styled "note" mark
+  #packEnd top mark False False 8
   #packStart main' top False False 0
 
   above <- vbox 0
@@ -245,7 +253,7 @@ build apply key savedChats = do
          when yes (lowest >>= \y -> set adj [#value := y])
 
   app <- App win aside reveal fresh find list <$> newIORef []
-           <*> pure combo <*> pure above <*> pure below <*> pure title
+           <*> pure mark <*> pure combo <*> pure above <*> pure below <*> pure title
            <*> pure scroll <*> pure messages <*> pure atBottom <*> pure info <*> pure text <*> pure go
            <*> newIORef []
            <*> newIORef savedChats
@@ -253,6 +261,7 @@ build apply key savedChats = do
            <*> newIORef [] <*> newIORef Nothing
            <*> newIORef Nothing <*> newIORef Nothing <*> newIORef [] <*> newIORef Nothing
            <*> newIORef False
+           <*> newIORef [] <*> newIORef ("", 0) <*> newIORef ""
            <*> pure key <*> newIORef Nothing
            <*> newLocal <*> newWeb
 
@@ -277,6 +286,7 @@ build apply key savedChats = do
          forM_ (ids !! fromIntegral n) (openChat app)
   _ <- on combo #changed $ do
          showWelcome app
+         checkContext app
          byProgram <- readIORef (picking app)
          unless byProgram $ selected app >>= mapM_ (saveSetting "model" . snd)
   buffer <- #getBuffer text
@@ -295,21 +305,23 @@ build apply key savedChats = do
              pure True
            else pure False
   _ <- on win #keyPressEvent $ shortcut app
-  acceptFileDrops text main' (#setText info)
+  acceptFileDrops text main' (#setText info) (checkContext app)
   pure app
 
--- | Ctrl+N new chat, Ctrl+K search, Ctrl+B sidebar, Esc stop or cancel.
+-- | Ctrl+N new chat (with Shift, a temporary one), Ctrl+K search, Ctrl+B sidebar, Esc stop or cancel.
 shortcut :: App -> Gdk.EventKey -> IO Bool
 shortcut app event = do
   pressed <- get event #keyval >>= Gdk.keyvalToLower
   mods <- get event #state
   running <- readIORef (worker app)
   edit <- readIORef (editing app)
-  let ctrl = Gdk.ModifierTypeControlMask `elem` mods
-             && Gdk.ModifierTypeMod1Mask `notElem` mods
-             && Gdk.ModifierTypeShiftMask `notElem` mods
+  let control = Gdk.ModifierTypeControlMask `elem` mods
+                && Gdk.ModifierTypeMod1Mask `notElem` mods
+      shift = Gdk.ModifierTypeShiftMask `elem` mods
+      ctrl = control && not shift
       done act = act >> pure True
   case pressed of
+    Gdk.KEY_n | control && shift -> done $ when (running == Nothing) (startTemporary app)
     Gdk.KEY_n | ctrl -> done $ when (running == Nothing) (startNew app)
     Gdk.KEY_k | ctrl -> done $ showBar app True >> #grabFocus (search app)
     Gdk.KEY_b | ctrl -> done $ get (sidebar app) #visible >>= showBar app . not
@@ -448,7 +460,15 @@ startNew :: App -> IO ()
 startNew app = do
   cancelEdit app
   newChat >>= writeIORef (current app)
-  ui $ refreshList app >> render app >> #grabFocus (input app)
+  ui $ refreshList app >> render app >> checkContext app >> #grabFocus (input app)
+
+-- | A chat that is never saved, and is gone once you leave it.
+startTemporary :: App -> IO ()
+startTemporary app = do
+  cancelEdit app
+  c <- newChat
+  writeIORef (current app) c { chatTemporary = True }
+  ui $ refreshList app >> render app >> checkContext app >> #grabFocus (input app)
 
 openChat :: App -> Text -> IO ()
 openChat app ident = do
@@ -458,6 +478,7 @@ openChat app ident = do
     writeIORef (current app) c
     selectModelOf app c
     render app
+    checkContext app
     #grabFocus (input app)
 
 -- | Pick the model a chat was last answered by, if the server still has it.
@@ -485,6 +506,7 @@ render app = do
   let empty = null (chatLog c)
   forM_ [welcomeTop app, welcomeBottom app] $ \w -> set w [#visible := empty]
   set (scroller app) [#visible := not empty]
+  set (temporaryMark app) [#visible := chatTemporary c]
   showWelcome app
   writeIORef (stick app) True
   mapM_ (addEntry app) (chatLog c)
@@ -644,8 +666,9 @@ finish app = do
 commit :: App -> Chat -> IO ()
 commit app c = do
   writeIORef (current app) c
-  modifyIORef (chats app) ((c :) . filter ((/= chatId c) . chatId))
-  store app c
+  unless (chatTemporary c) $ do  -- temporary chats stay out of the list too
+    modifyIORef (chats app) ((c :) . filter ((/= chatId c) . chatId))
+    store app c
 
 busy :: App -> Bool -> IO ()
 busy app yes = do
@@ -677,8 +700,35 @@ submit app = do
         setComposed app ""
         sendMessage app port model c text
 
-titleFrom :: Text -> Text
-titleFrom = T.take 60 . T.unwords . T.words
+-- | Say so if the chat, with what is in the message box, is near the limit of
+-- the model's context. Only lengths seen after a reply here are used, since
+-- another program may have loaded the model differently.
+checkContext :: App -> IO ()
+checkContext app = do
+  running <- readIORef (worker app)
+  chosen <- selected app
+  known <- readIORef (contexts app)
+  c <- readIORef (current app)
+  (ident, counted) <- readIORef (measured app)
+  draft <- composed app
+  before <- readIORef (warned app)
+  shown <- #getText (status app)
+  let used = max (estimate (chatHistory c)) (if ident == chatId c then counted else 0)
+             + textTokens draft
+      found = chosen >>= (`lookup` known) >>= (`warning` used)
+  when (running == Nothing) $ case found of
+    Just w | T.null shown || shown == before -> do
+      writeIORef (warned app) w
+      #setText (status app) w
+    Nothing | shown == before && not (T.null before) -> #setText (status app) ""
+    _ -> pure ()
+
+-- | After a reply, ask what context length the model is running with.
+measureContext :: App -> Int -> Text -> IO ()
+measureContext app port model = void $ forkIO $
+  contextLength (local app) port model >>= mapM_ (\size -> ui $ do
+    modifyIORef (contexts app) ((((port, model), size) :) . filter ((/= (port, model)) . fst))
+    checkContext app)
 
 -- | Send one message as the next in this chat.
 sendMessage :: App -> Int -> Text -> Chat -> Text -> IO ()
@@ -706,9 +756,14 @@ sendMessage app port model old text = do
         , onNote = ui . addNote app
         , askUser = askPermission (window app)
         }
-  t <- forkFinally (runTurn (local app) (web app) hooks port model (chatHistory old) text) $ \result -> ui $ do
+  instructions <- maybe "" (T.take 8000) <$> loadSetting "instructions.txt"
+  t <- forkFinally (runTurn (local app) (web app) hooks port model instructions (chatHistory old) text) $ \result -> ui $ do
     case result of
-      Right (Just history) -> modifyIORef (current app) (\c -> c { chatHistory = history })
+      Right (Just (history, prompt)) -> do
+        modifyIORef (current app) (\c -> c { chatHistory = history })
+        -- the server's count of what it was sent, plus the answer just added
+        forM_ prompt $ \n -> writeIORef (measured app)
+          (chatId old, n + estimate (drop (length history - 1) history))
       Right Nothing -> pure ()
       Left e | Just ThreadKilled <- fromException e ->
                  addNote app "Stopped. The model won't remember this exchange."
@@ -722,4 +777,6 @@ sendMessage app port model old text = do
     busy app False
     offerActions app
     refreshList app
+    checkContext app
+    measureContext app port model
   writeIORef (worker app) (Just t)

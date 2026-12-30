@@ -4,7 +4,7 @@
 -- | Dropping a text file onto the message box puts its contents into the
 -- message, so you see exactly what will be sent. Only files on this computer
 -- are read.
-module Attach (acceptFileDrops) where
+module Attach (acceptFileDrops, titleFrom) where
 
 import Control.Exception
 import Control.Monad
@@ -33,18 +33,19 @@ maxFiles :: Int
 maxFiles = 20
 
 -- | Files dropped on the message box, or anywhere on 'zone' around it, are
--- added to the message. 'say' shows a short message to the user.
-acceptFileDrops :: Gtk.TextView -> Gtk.Box -> (Text -> IO ()) -> IO ()
-acceptFileDrops view zone say = do
+-- added to the message. 'say' shows a short message to the user, and 'done'
+-- runs after a drop.
+acceptFileDrops :: Gtk.TextView -> Gtk.Box -> (Text -> IO ()) -> IO () -> IO ()
+acceptFileDrops view zone say done = do
   -- The text box already takes drops; the area around it has to be told to.
   Gtk.widgetDragDestSet zone [Gtk.DestDefaultsMotion] Nothing [Gdk.DragActionCopy]
   #dragDestAddUriTargets zone
   #dragDestAddUriTargets view
-  receive view view say
-  receive zone view say
+  receive view view say done
+  receive zone view say done
 
-receive :: Gtk.IsWidget w => w -> Gtk.TextView -> (Text -> IO ()) -> IO ()
-receive target view say = do
+receive :: Gtk.IsWidget w => w -> Gtk.TextView -> (Text -> IO ()) -> IO () -> IO ()
+receive target view say done = do
   widget <- Gtk.toWidget target
   -- Set while we are waiting for the list of files we asked for.
   wanted <- newIORef False
@@ -67,6 +68,7 @@ receive target view say = do
       GObject.signalStopEmissionByName widget "drag-data-received"
       uris <- Gtk.selectionDataGetUris selection
       take' view say uris
+      done
       Gtk.dragFinish context True False time
   pure ()
 
@@ -130,6 +132,21 @@ readText room path = handle (\(_ :: IOException) -> pure (Left "couldn't be read
                 <> T.pack (show (maxMessageBytes `div` 1024)) <> " KB.")
       | B.elem 0 bytes -> Left "isn't a text file."
       | otherwise -> either (const (Left "isn't a UTF-8 text file.")) Right (decodeUtf8' bytes)
+
+-- | A chat's title: what you typed, leaving dropped files out. A message that
+-- is only files is named after them.
+titleFrom :: Text -> Text
+titleFrom message = T.take 60 $ T.unwords $ T.words $
+  if all (T.null . T.strip) typed then T.intercalate ", " names else T.unlines typed
+  where
+    (typed, names) = split (T.lines message)
+    split (l : open : rest)
+      | Just name <- T.stripPrefix "File: " l, "```" `T.isPrefixOf` open =
+          let remaining = drop 1 (dropWhile (/= T.takeWhile (== '`') open) rest)
+              (t, n) = split remaining
+          in (t, name : n)
+    split (l : rest) = let (t, n) = split rest in (l : t, n)
+    split [] = ([], [])
 
 -- | A Markdown code block that the contents can't break out of.
 fenced :: FilePath -> Text -> Text
