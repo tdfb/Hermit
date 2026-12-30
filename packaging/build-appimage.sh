@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds dist/Hermit-x86_64.AppImage from build/hermit. Run it with `make appimage`.
 #
-# GTK 3 is taken from the system (every Ubuntu desktop has it), so your input
+# GTK 3 and libsecret are taken from the system (Ubuntu desktop has both), so your input
 # method and desktop look keep working. Only libraries that might be missing
 # are bundled.
 #
@@ -26,6 +26,7 @@ app=build/Hermit.AppDir
 rm -rf "$app"
 mkdir -p "$app/usr/bin" "$app/usr/lib" "$app/usr/share/doc/hermit"
 cp build/hermit "$app/usr/bin/"
+cp LICENSE "$app/usr/share/doc/hermit/"
 
 cmark=0.29.0.gfm.6
 for pair in libgmp.so.10:libgmp10 libffi.so.8:libffi8 libgirepository-1.0.so.1:libgirepository-1.0-1 \

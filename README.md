@@ -82,23 +82,27 @@ For LM Studio, start its local server first.
 
 ## Your data
 
-Saved chats are **encrypted**. On first run Hermit asks you to choose a
-passphrase (8 characters or more), and asks for it every time it opens.
-**If you forget it, your chats can't be recovered.** To start over, delete
-`~/.local/share/hermit`.
+Saved chats are **encrypted** with a random key that Hermit keeps in your
+Ubuntu login keyring. There is nothing to type: the keyring unlocks when you log
+in. **If the keyring is lost or reset, your chats can't be recovered.** To start
+over, delete `~/.local/share/hermit`.
 
 - One file per chat in `~/.local/share/hermit/chats`, holding the title,
   messages and any pages the model fetched. Deleting a chat deletes its file.
-- The key is derived with Argon2id and files are sealed with ChaCha20-Poly1305.
-  Neither the passphrase nor the key is written to disk.
-- Plain-text chats from an earlier build are encrypted the first time you
-  unlock. Their old contents may still be recoverable from the disk.
+- Files are sealed with ChaCha20-Poly1305. The key is named "Hermit chat
+  encryption key" in the Passwords and Keys app.
+- Chats from the build that used a passphrase are moved over the first time you
+  open this one.
+- Plain-text chats from an earlier build are encrypted the first time you open
+  Hermit. Their old contents may still be recoverable from the disk.
 - The theme choice (`~/.config/hermit/theme`) is not encrypted.
 
-What this does not cover: someone at your computer while Hermit is open and
-unlocked, anyone with administrator access who installs spying software, and
-whatever your model server logs for itself. Close Hermit or lock your screen
-when you step away.
+This keeps your chats from other user accounts and from someone who copies the
+files or removes the disk. It does **not** protect them from anyone using your
+logged-in session, from other programs running as you, from an administrator who
+installs spying software, or from whatever your model server logs. Lock your
+screen when you step away. With automatic login, check that your keyring still
+has a password.
 
 ## Themes
 
@@ -113,7 +117,12 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Agent.hs` | the tool loop and permission check |
 | `src/Store.hs` | saved chats |
 | `src/Vault.hs` | encryption |
+| `src/Keyring.hs`, `src/keyring.c` | the login keyring |
 | `src/Markdown.hs` | formatting replies |
 | `src/Main.hs` | the window |
 | `src/Widgets.hs` | dialogs and GTK helpers |
 | `src/Theme.hs` | layout styling and colours |
+
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE).
