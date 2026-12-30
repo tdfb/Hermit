@@ -1,0 +1,91 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            binutils
+            mingw-w64-clang-x86_64-libwinpthread
+            mingw-w64-clang-x86_64-gtk3
+            mingw-w64-clang-x86_64-gobject-introspection
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-adwaita-icon-theme
+            mingw-w64-clang-x86_64-librsvg
+
+      - uses: haskell-actions/setup@v2
+        id: haskell
+        with:
+          ghc-version: '9.4.8'
+          cabal-version: '3.10'
+
+      - name: Point the build at GTK
+        shell: pwsh
+        run: |
+          $root = "${{ steps.msys2.outputs.msys2-location }}\clang64"
+          Add-Content $env:GITHUB_PATH "$root\bin"
+          Add-Content $env:GITHUB_ENV "PKG_CONFIG_PATH=$root\lib\pkgconfig"
+          Add-Content $env:GITHUB_ENV "XDG_DATA_DIRS=$root\share"
+
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: ${{ steps.haskell.outputs.cabal-store }}
+          key: cabal-${{ hashFiles('hermit.cabal', 'cabal.project') }}
+
+      - name: Build the libraries
+        run: |
+          cabal update
+          cabal build --only-dependencies
+
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ steps.haskell.outputs.cabal-store }}
+          key: cabal-${{ hashFiles('hermit.cabal', 'cabal.project') }}
+
+      - name: Build Hermit
+        run: cabal build
+
+      - name: Check the folder boundary and theme files
+        run: cabal test --test-show-details=direct
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $exe = cabal list-bin hermit
+          & "${{ steps.msys2.outputs.msys2-location }}\usr\bin\env.exe" MSYSTEM=CLANG64 CHERE_INVOKING=1 /usr/bin/bash -lc "sh packaging/build-windows.sh '$exe'"
+          if ($LASTEXITCODE -ne 0) { throw 'packaging failed' }
+
+      - name: Test the package
+        shell: pwsh
+        run: ./packaging/windows-test.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hermit-windows-x86_64
+          path: dist/Hermit
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: dist/screenshots
+          if-no-files-found: ignore

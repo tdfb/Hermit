@@ -47,6 +47,7 @@ Needs Ubuntu 24.04 or newer on x86_64.
 ```sh
 make deps       # once: compiler and libraries from Ubuntu's repositories
 make appimage   # creates dist/Hermit-x86_64.AppImage
+make test       # checks the attached-folder limits and theme files
 ```
 
 The first `make appimage` downloads the AppImage tool and runtime from GitHub
@@ -65,6 +66,46 @@ ln -sf ~/Applications/Hermit-x86_64.AppImage ~/.local/bin/hermit
 
 If `hermit` is not found afterwards, log out and in again so that
 `~/.local/bin` is added to your `PATH`.
+
+## Folders
+
+The folder button under the message box gives **one chat** a folder to read.
+The model lists and opens files only when it needs them, and each look is noted
+in the chat.
+
+- **Read-only.** Nothing is written. Hidden files and folders are skipped, links
+  are not followed, and nothing outside the folder can be reached.
+- Your whole home folder, a drive or a network share can't be attached.
+- **Remove** it with the × above the message box. What the model read from it is
+  no longer sent to the model; replies that quoted it stay in the chat.
+- **Deleting the chat** deletes the folder's path and everything read, with the
+  chat. Your files are not touched.
+- What is read counts toward the model's context: up to 40 KB per read and
+  100 KB per message.
+- It needs a model that supports tool calling.
+- Web requests still ask every time. Look at the address: a file could talk the
+  model into putting its contents there.
+
+## Windows
+
+Windows support is new. It is built and given a short automatic test on a
+Windows server, and has not been tried on a desktop PC.
+
+**Get it:** open the repository's Actions tab, choose the latest successful
+"Windows" run and download `Hermit-windows-x86_64` (you need to be signed in to
+GitHub). Unzip it anywhere and run `hermit.exe`. The program is not signed, so
+Windows may warn you the first time.
+
+What differs from Linux:
+
+- The chat key is kept in Windows Credential Manager, as
+  `io.github.tdfb.Hermit/chat-key`.
+- Chats and preferences are in `%APPDATA%\hermit`. Standing instructions go in
+  `%APPDATA%\hermit\instructions.txt`; Notepad is fine for writing it.
+- The System theme is light, even if Windows is in dark mode. Pick Dracula or
+  Julia for dark.
+
+The build is defined in [`.github/workflows/windows.yml`](.github/workflows/windows.yml).
 
 ## Use
 
@@ -102,10 +143,11 @@ used last.
   (`OLLAMA_CONTEXT_LENGTH=40960` for Ollama), and earlier messages in the chat
   use the same space.
 - A reasoning model's thinking is folded under **Thought**.
-- When a chat is near the limit of the model's context, a line above the message
-  box says so. It appears once the model has answered at least once since
-  Hermit started, and needs a server that reports its context length (Ollama,
-  LM Studio or llama-server). The count is an estimate.
+- The small ring beside the send button fills as the chat fills the model's
+  context. Hover over it for the figure. It turns a warning colour at 80% and
+  another when the chat no longer fits. It works once the model has answered at
+  least once since Hermit started, and needs a server that reports its context
+  length (Ollama, LM Studio or llama-server). The count is an estimate.
 - For **standing instructions** sent with every chat, put them in a plain text
   file, up to 8000 characters. It isn't encrypted.
 
@@ -140,7 +182,7 @@ over, delete `~/.local/share/hermit`.
   open this one.
 - Plain-text chats from an earlier build are encrypted the first time you open
   Hermit. Their old contents may still be recoverable from the disk.
-- Preferences in `~/.config/hermit` (theme, last model, text and window size)
+- Preferences in `~/.config/hermit` (themes, last model, text and window size)
   are not encrypted.
 
 This keeps your chats from other user accounts and from someone who copies the
@@ -155,6 +197,29 @@ has a password.
 System (follows your desktop), Dracula, and Julia (Monokai colours, from VS
 Code's theme file). Pick one at the bottom of the sidebar.
 
+**Add custom…** in the same list takes a JSON file. It can name its own colours:
+
+```json
+{
+  "name": "Paper",
+  "colors": { "bg": "#f6f1e4", "fg": "#2d2a24", "accent": "#8a5a2b" }
+}
+```
+
+The colours are `bg` (main area), `fg` (text), `side` (sidebar), `raised`
+(boxes), `muted` (dim text), `border`, `accent`, `model` (the model's name) and
+`notes`. Only `bg` and `fg` are required; the rest are worked out from them. To
+change a few colours of a built-in theme instead, add `"base": "Dracula"` or
+`"base": "Julia"` and name only those.
+
+A VS Code colour theme file works too. Hermit takes the closest colours it has,
+so it won't look exactly as in VS Code. A file that only includes another theme
+file isn't enough; use the one that holds the colours.
+
+Added themes are copied to `~/.config/hermit/themes`
+(`%APPDATA%\hermit\themes` on Windows). Adding one with the same name replaces
+it; delete its file there to remove it.
+
 ## Code
 
 | File | Contents |
@@ -163,16 +228,20 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Agent.hs` | the tool loop and permission check |
 | `src/Store.hs` | saved chats |
 | `src/Attach.hs` | dropped files and chat titles |
-| `src/Context.hs` | the context warning |
+| `src/Folder.hs` | the folder attached to a chat |
+| `src/Context.hs` | how much context a chat takes |
+| `src/Gauge.hs` | the ring that shows it |
 | `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |
 | `src/Keyring.hs`, `src/keyring.c` | the login keyring |
+| `src/keyring_win.c` | the same for Windows |
 | `src/Markdown.hs` | formatting replies |
 | `src/Main.hs` | the window |
 | `src/Transcript.hs` | message widgets |
 | `src/Think.hs` | `<think>` tags |
 | `src/Widgets.hs` | dialogs and GTK helpers |
 | `src/Theme.hs` | layout styling and colours |
+| `src/Palette.hs` | reading theme files |
 | `src/Settings.hs` | small preferences such as the theme and last model |
 | `src/Sizing.hs` | text size and window size |
 

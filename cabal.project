@@ -1,0 +1,8 @@
+packages: .
+
+-- A fixed snapshot of Hackage. The GTK bindings are newer than Ubuntu's: the
+-- older generator can't read the GTK descriptions that MSYS2 ships today.
+index-state: 2026-10-01T00:00:00Z
+constraints:
+  gi-gtk >= 3.0 && < 3.1, gi-gdk >= 3.0 && < 3.1, haskell-gi >= 0.26.12,
+  cryptonite == 0.30, memory == 0.18.0

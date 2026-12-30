@@ -1,20 +1,28 @@
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 
 -- | The look of the window. Layout rules are shared; a theme only sets colours.
--- To add a theme, add a line to 'themes'.
-module Theme (themeNames, newThemer, loadTheme, saveTheme) where
+-- To add a built-in theme, add a line to 'themes'. Added ones are kept as files
+-- in the @themes@ folder beside the other preferences.
+module Theme (Themer (..), newThemer, loadTheme, saveTheme) where
 
+import Control.Exception (IOException, try)
+import qualified Data.ByteString as B
+import Data.Char (isAlphaNum, isControl)
+import Data.IORef
+import Data.List (isSuffixOf, sort)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
+import System.Directory
+import System.FilePath (takeBaseName, (</>))
+import System.IO
 
+import Folder (isFile)
+import Palette
 import Settings
-
-data Palette = Palette
-  { side, bg, raised, fg, muted, border, accent, model, notes :: Text }
 
 themes :: [(Text, Maybe Palette)]
 themes =
@@ -24,9 +32,6 @@ themes =
     -- Monokai, using the values from VS Code's monokai-color-theme.json
   , ("Julia",   Just $ Palette "#1e1f1c" "#272822" "#3e3d32" "#f8f8f2" "#a5a28f" "#414339" "#99947c" "#a6e22e" "#fd971f")
   ]
-
-themeNames :: [Text]
-themeNames = map fst themes
 
 rule :: Text -> [Text] -> Text
 rule selector props = selector <> " { " <> T.intercalate "; " props <> "; }"
@@ -76,6 +81,7 @@ layout =
   , rule ".thought label" ["color: @hm_muted"]
   , rule "#status" ["color: @hm_muted", "font-size: 90%"]
   , rule "#location" ["color: @hm_muted", "font-size: 90%"]
+  , rule "#folderchip" ["background-color: @hm_raised", "border: 1px solid @hm_border", "border-radius: 10px", "padding: 2px 4px 2px 10px"]
   , rule ".code" ["background-color: @hm_side", "border: 1px solid @hm_border", "border-radius: 10px", "padding: 4px 12px 8px 12px"]
   , rule ".codelang" ["color: @hm_muted", "font-size: 85%"]
   , rule ".codetext" ["font-family: monospace"]
@@ -90,6 +96,7 @@ overrides :: [Text]
 overrides =
   [ rule "label" ["color: inherit"]
   , rule "tooltip" ["background-color: @hm_side", "color: @hm_fg"]
+  , rule "tooltip *" ["color: @hm_fg", "text-shadow: none"]
   , rule "#sidebar combobox button, dialog button, dialog scrolledwindow, dialog textview text"
       ["background-image: none", "background-color: @hm_raised", "color: @hm_fg", "border-color: @hm_border", "box-shadow: none", "text-shadow: none"]
   , rule "dialog button:focus, entry:focus" ["border-color: @hm_accent"]
@@ -101,17 +108,80 @@ overrides =
   , rule "scrollbar slider" ["background-color: @hm_border"]
   ]
 
--- | Returns a function that switches theme.
-newThemer :: IO (Text -> IO ())
+data Themer = Themer
+  { applyTheme :: Text -> IO ()
+  , themeNames :: IO [Text]
+  , addTheme :: FilePath -> IO (Either Text Text)  -- ^ a theme file; gives its name, or what is wrong
+  }
+
+newThemer :: IO Themer
 newThemer = do
   provider <- Gtk.cssProviderNew
   Gdk.screenGetDefault >>= mapM_ (\screen ->
     Gtk.styleContextAddProviderForScreen screen provider
       (fromIntegral Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION))
-  pure $ \name -> do
-    let chosen = maybe Nothing id (lookup name themes)
-    Gtk.cssProviderLoadFromData provider $ encodeUtf8 $ T.unlines $
-      colours chosen ++ layout ++ maybe [] (const overrides) chosen
+  added <- loadAdded >>= newIORef
+  let apply name = do
+        mine <- readIORef added
+        let chosen = fromMaybe Nothing
+                       (lookup name (themes ++ [ (n, Just p) | (_, n, p) <- mine ]))
+        Gtk.cssProviderLoadFromData provider $ encodeUtf8 $ T.unlines $
+          colours chosen ++ layout ++ maybe [] (const overrides) chosen
+      names = (\mine -> map fst themes ++ [ n | (_, n, _) <- mine ]) <$> readIORef added
+      add path = readTheme path >>= \result -> case result of
+        Left problem -> pure (Left problem)
+        Right (given, palette) -> do
+          let name = tidy (fromMaybe (T.pack (takeBaseName path)) given)
+              file = fileFor name
+          saved <- try (do
+            dir <- themeDir
+            createDirectoryIfMissing True dir
+            B.writeFile (dir </> file) (renderTheme name palette))
+          case saved of
+            Left (_ :: IOException) -> pure (Left "it couldn't be saved")
+            Right () -> do
+              modifyIORef added (\old -> filter (\(f, _, _) -> f /= file) old ++ [(file, name, palette)])
+              pure (Right name)
+  pure (Themer apply names add)
+
+builtIn :: [(Text, Palette)]
+builtIn = [ (name, p) | (name, Just p) <- themes ]
+
+themeDir :: IO FilePath
+themeDir = (</> "themes") <$> configDir
+
+-- | A name that can't be taken for a built-in theme.
+tidy :: Text -> Text
+tidy raw
+  | T.null short = "Custom"
+  | T.toLower short `elem` map (T.toLower . fst) themes = short <> " (custom)"
+  | otherwise = short
+  where short = T.strip (T.take 40 (T.strip (T.filter (not . isControl) raw)))
+
+fileFor :: Text -> FilePath
+fileFor name = "theme-" <> T.unpack (T.toLower (T.map safe name)) <> ".json"
+  where safe c = if isAlphaNum c || c == '-' then c else '_'
+
+readTheme :: FilePath -> IO (Either Text (Maybe Text, Palette))
+readTheme path = do
+  plain <- isFile path
+  if not plain then pure (Left "it isn't a file") else do
+    result <- try (withBinaryFile path ReadMode (\h -> B.hGet h (limit + 1)))
+    pure $ case result of
+      Left (_ :: IOException) -> Left "it couldn't be read"
+      Right bytes
+        | B.length bytes > limit -> Left "it is too big for a theme"
+        | otherwise -> parseTheme builtIn bytes
+  where limit = 1000000
+
+loadAdded :: IO [(FilePath, Text, Palette)]
+loadAdded = do
+  dir <- themeDir
+  found <- either (const [] . (id :: IOException -> IOException)) id <$> try (listDirectory dir)
+  concat <$> mapM (\file -> do
+    result <- readTheme (dir </> file)
+    pure [ (file, tidy name, palette) | Right (Just name, palette) <- [result] ])
+    (sort (filter (".json" `isSuffixOf`) found))
 
 loadTheme :: IO Text
 loadTheme = fromMaybe "System" <$> loadSetting "theme"

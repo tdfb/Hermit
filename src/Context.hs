@@ -2,7 +2,7 @@
 
 -- | How full the model's context is. Servers cut off what doesn't fit, often
 -- without saying so.
-module Context (estimate, textTokens, warning) where
+module Context (estimate, textTokens, describe) where
 
 import Data.Aeson (Value, encode)
 import qualified Data.ByteString as B
@@ -18,15 +18,18 @@ textTokens t = B.length (encodeUtf8 t) `div` 4
 estimate :: [Value] -> Int
 estimate history = fromIntegral (BL.length (encode history)) `div` 4
 
--- | Something to say once a chat is close to 'size' tokens.
-warning :: Int -> Int -> Maybe Text
-warning size used
-  | used >= size = Just $
-      "This chat is bigger than the model's context (" <> shown <> " tokens), so it may not be "
+-- | What hovering over the ring says: how full the context is, and a warning
+-- once it is close to 'size' tokens.
+describe :: Int -> Int -> Text
+describe size used
+  | used >= size =
+      "This chat is bigger than the model's context (" <> count size <> " tokens), so it may not be "
       <> "seeing all of it. Start a new chat, or raise the context length."
-  | used * 10 >= size * 8 = Just $
-      "This chat fills about " <> T.pack (show (used * 100 `div` size)) <> "% of the model's context ("
-      <> shown <> " tokens). Start a new chat soon, or the model will lose part of it."
-  | otherwise = Nothing
+  | used * 10 >= size * 8 =
+      filled <> " Start a new chat soon, or the model will lose part of it."
+  | otherwise = filled
   where
-    shown = if size >= 1024 then T.pack (show (size `div` 1024)) <> "k" else T.pack (show size)
+    filled = "This chat fills about " <> number (used * 100 `div` size) <> "% of the model's context ("
+             <> count size <> " tokens)."
+    count n = if n >= 1024 then number (n `div` 1024) <> "k" else number n
+    number = T.pack . show

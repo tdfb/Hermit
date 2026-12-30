@@ -12,11 +12,19 @@ appimage: build/hermit
 
 deps:
 	sudo apt install ghc make curl file libghc-gi-gtk-dev libghc-aeson-dev \
+	  libghc-gi-cairo-render-dev libghc-gi-cairo-connector-dev \
 	  libghc-http-client-dev libghc-http-client-tls-dev libghc-network-uri-dev \
   libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev \
 	  libsecret-1-dev pkg-config
 
+test:
+	mkdir -p build/test
+	$(GHC) -Wall -isrc -outputdir build/test -o build/test/folder test/FolderTest.hs
+	build/test/folder
+	$(GHC) -Wall -isrc -outputdir build/test/themeobj -o build/test/theme test/ThemeTest.hs
+	build/test/theme
+
 clean:
 	rm -rf build dist
 
-.PHONY: appimage deps clean
+.PHONY: appimage deps test clean

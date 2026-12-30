@@ -241,7 +241,7 @@ fetchUrl :: Manager -> URI -> IO Text
 fetchUrl mgr uri = handle (\(e :: HttpException) -> pure ("Request failed: " <> brief e)) $ do
   base <- requestFromURI uri
   let req = base { redirectCount = 0, cookieJar = Nothing
-                 , requestHeaders = [("User-Agent", "hermit/0.1")] }
+                 , requestHeaders = [("User-Agent", "hermit/0.2")] }
   result <- timeout 30000000 $ withResponse req mgr $ \res -> do
     let code = statusCode (responseStatus res)
         header n = utf8 <$> lookup n (responseHeaders res)

@@ -138,15 +138,17 @@ askOldPassphrase = do
   pure key
 
 -- | Block the calling (worker) thread until you click. Anything but "Allow once" is a no.
-askPermission :: Gtk.Window -> URI -> IO Bool
-askPermission parent uri = do
+askPermission :: Gtk.Window -> Bool -> URI -> IO Bool
+askPermission parent folder uri = do
   answer <- newEmptyMVar
   open <- newIORef Nothing
   ui $ do
     (dialog, area, deny) <- dialogWith parent "Allow web request?" "Deny" "Allow once"
     set dialog [#defaultWidth := 520]
     heading <- label ("The model wants to connect to " <> urlHost uri)
-    hint <- label "The full address is sent over the internet. Check it doesn't contain anything from your chat that you want to keep private."
+    hint <- label $
+      "The full address is sent over the internet. Check it doesn't contain anything from your chat that you want to keep private."
+      <> if folder then " This chat can read a folder, so look for anything from your files too." else ""
     box <- new Gtk.ScrolledWindow [#shadowType := Gtk.ShadowTypeIn, #minContentHeight := 90]
     address <- new Gtk.TextView [#editable := False, #wrapMode := Gtk.WrapModeChar]
     b <- #getBuffer address

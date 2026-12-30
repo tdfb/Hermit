@@ -40,6 +40,7 @@ data Chat = Chat
   , chatHistory :: [Value]  -- ^ what the model is sent: finished exchanges only
   , chatLog :: [Entry]      -- ^ what you see
   , chatTemporary :: Bool   -- ^ never written to disk
+  , chatFolder :: Maybe FilePath  -- ^ the model may read files in it
   }
 
 instance ToJSON Entry where
@@ -61,7 +62,7 @@ newChat :: IO Chat
 newChat = do
   now <- getCurrentTime
   let ident = T.pack (formatTime defaultTimeLocale "%Y%m%d-%H%M%S-%q" now)
-  pure (Chat ident "" now [] [] False)
+  pure (Chat ident "" now [] [] False Nothing)
 
 magic :: B.ByteString
 magic = "HERMITC1"
@@ -79,7 +80,7 @@ decodeChat :: Text -> B.ByteString -> Maybe Chat
 decodeChat ident bytes = do
   v <- decodeStrict bytes
   case fromJSON v of
-    Success (Saved title time history entries) -> Just (Chat ident title time history entries False)
+    Success (Saved title time history entries folder) -> Just (Chat ident title time history entries False folder)
     Error _ -> Nothing
 
 readChat :: Key -> Text -> IO (Maybe Chat)
@@ -133,18 +134,18 @@ encryptOldChats key dir = do
         copy <- readChat key ident
         when (isJust copy) $ removeFile path
 
-data Saved = Saved Text UTCTime [Value] [Entry]
+data Saved = Saved Text UTCTime [Value] [Entry] (Maybe FilePath)
 
 instance FromJSON Saved where
   parseJSON = withObject "chat" $ \o ->
-    Saved <$> o .: "title" <*> o .: "time" <*> o .: "history" <*> o .: "log"
+    Saved <$> o .: "title" <*> o .: "time" <*> o .: "history" <*> o .: "log" <*> o .:? "folder"
 
 saveChat :: Key -> Chat -> IO ()
 saveChat key c = unless (chatTemporary c) $ do
   path <- chatFile (chatId c)
   sealed <- seal key (context (chatId c)) $ BL.toStrict $ encode $ object
     [ "title" .= chatTitle c, "time" .= chatTime c
-    , "history" .= chatHistory c, "log" .= chatLog c ]
+    , "history" .= chatHistory c, "log" .= chatLog c, "folder" .= chatFolder c ]
   writePrivate path (magic <> sealed)
 
 deleteChat :: Text -> IO ()
