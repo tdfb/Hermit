@@ -8,7 +8,7 @@
 -- Neither one uses proxy environment variables or follows redirects.
 module Net
   ( newLocal, newWeb
-  , listModels, contextLength, streamChat, Event (..), Reply (..), ToolCall (..)
+  , listModels, contextLength, modelFolder, streamChat, Event (..), Reply (..), ToolCall (..)
   , parseWebUrl, showUrl, urlHost, fetchUrl
   ) where
 
@@ -89,6 +89,43 @@ contextLength mgr port model =
     -- the first entry the function accepts
     pick :: (Object -> Parser a) -> [Object] -> Parser a
     pick f = foldr (\x rest -> f x <|> rest) (fail "not found")
+
+-- | The folder the server loads this model from, if it says. Ollama names the
+-- file in the model's description; llama-server reports the one it has loaded.
+-- LM Studio doesn't say.
+modelFolder :: Manager -> Int -> Text -> IO (Maybe Text)
+modelFolder mgr port model = do
+  described <- ask "/api/show" (Just (object ["model" .= model])) ollama
+  case described of
+    Just folder -> pure (Just folder)
+    Nothing -> ask "/props" Nothing llamaServer
+  where
+    ask :: String -> Maybe Value -> (Value -> Parser Text) -> IO (Maybe Text)
+    ask endpoint send parser = handle (\(_ :: HttpException) -> pure Nothing) $ do
+      req <- localRequest port endpoint
+      let request = maybe req (\v -> req { method = "POST", requestBody = RequestBodyLBS (encode v) }) send
+      res <- timeout 3000000 (httpLbs request mgr)
+      pure (res >>= decode . responseBody >>= parseMaybe parser)
+    ollama = withObject "show" $ \o -> do
+      about <- o .: "modelfile"
+      let stored = [ folder
+                   | Just file' <- map (T.stripPrefix "FROM ") (T.lines about)
+                   , Just folder <- [before "blobs" (T.strip file')] ]
+      case stored of
+        folder : _ -> pure folder
+        [] -> fail "no file named"
+    llamaServer = withObject "props" $ \o -> do
+      file' <- o .: "model_path"
+      maybe (fail "no folder") pure (parent file')
+    -- everything above the folder of this name, or above the file
+    before name file' =
+      let (start, end) = T.breakOnEnd name (T.map slash file')
+          folder = T.dropEnd (T.length name + 1) start
+      in if T.isPrefixOf "/" end && not (T.null folder) then Just (T.take (T.length folder) file') else Nothing
+    parent file' = case T.breakOnEnd "/" (T.map slash file') of
+      (start, _) | T.length start > 1 -> Just (T.take (T.length start - 1) file')
+      _ -> Nothing
+    slash c = if c == '\\' then '/' else c
 
 data ToolCall = ToolCall { callId, callName, callArgs :: Text }
 data Reply = Reply
