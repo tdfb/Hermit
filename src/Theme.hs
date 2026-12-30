@@ -75,6 +75,7 @@ layout =
   , rule ".thought" ["color: @hm_muted", "font-size: 90%"]
   , rule ".thought label" ["color: @hm_muted"]
   , rule "#status" ["color: @hm_muted", "font-size: 90%"]
+  , rule "#location" ["color: @hm_muted", "font-size: 90%"]
   , rule ".code" ["background-color: @hm_side", "border: 1px solid @hm_border", "border-radius: 10px", "padding: 4px 12px 8px 12px"]
   , rule ".codelang" ["color: @hm_muted", "font-size: 85%"]
   , rule ".codetext" ["font-family: monospace"]

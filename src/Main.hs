@@ -19,6 +19,7 @@ import Data.Time
 import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
 import Network.HTTP.Client (Manager)
+import System.Directory (getHomeDirectory)
 import System.Environment (getArgs)
 import System.Exit (die)
 import Text.Read (readMaybe)
@@ -27,7 +28,7 @@ import Agent
 import Attach
 import Context
 import Export
-import Net (contextLength, listModels, newLocal, newWeb)
+import Net (contextLength, listModels, modelFolder, newLocal, newWeb)
 import Settings
 import Sizing
 import Store
@@ -83,6 +84,7 @@ data App = App
   , worker :: IORef (Maybe ThreadId)
   , local, web :: Manager
   , textSize :: Int -> IO ()         -- larger (1), smaller (-1), normal (0)
+  , folder :: Gtk.Label              -- where the chosen model is stored
   }
 
 -- | A reply while it streams in.
@@ -175,6 +177,8 @@ build apply key savedChats = do
   combo <- new Gtk.ComboBoxText []
   #packStart top reveal False False 0
   #packStart top combo False False 0
+  stored <- new Gtk.Label [#name := "location", #xalign := 0, #ellipsize := toEnum 2]
+  #packStart top stored True True 4
   mark <- new Gtk.Label [#label := "Temporary chat · not saved", #noShowAll := True]
   styled "note" mark
   #packEnd top mark False False 8
@@ -266,7 +270,7 @@ build apply key savedChats = do
            <*> newIORef False
            <*> newIORef [] <*> newIORef ("", 0) <*> newIORef ""
            <*> pure key <*> newIORef Nothing
-           <*> newLocal <*> newWeb <*> newTextSizer
+           <*> newLocal <*> newWeb <*> newTextSizer <*> pure stored
 
   -- theme picker
   saved <- loadTheme
@@ -289,6 +293,7 @@ build apply key savedChats = do
          forM_ (ids !! fromIntegral n) (openChat app)
   _ <- on combo #changed $ do
          showWelcome app
+         showFolder app
          checkContext app
          byProgram <- readIORef (picking app)
          unless byProgram $ selected app >>= mapM_ (saveSetting "model" . snd)
@@ -385,6 +390,24 @@ selected app = do
 
 showWelcome :: App -> IO ()
 showWelcome app = selected app >>= \m -> #setText (welcome app) (maybe "Hermit" snd m)
+
+-- | Say beside the model's name where the server keeps it.
+showFolder :: App -> IO ()
+showFolder app = do
+  chosen <- selected app
+  #setText (folder app) ""
+  #setTooltipText (folder app) Nothing
+  forM_ chosen $ \(port, model) -> forkIO $ do
+    found <- modelFolder (local app) port model
+    home <- T.pack <$> getHomeDirectory
+    forM_ found $ \path -> ui $ do
+      now <- selected app
+      when (now == chosen) $ do  -- you may have picked another meanwhile
+        let short = case T.stripPrefix home path of
+              Just rest | T.take 1 rest `elem` ["/", "\\"] -> "~" <> rest
+              _ -> path
+        #setText (folder app) (T.filter (/= '\0') short)
+        #setTooltipText (folder app) (Just ("Stored in " <> T.filter (/= '\0') path))
 
 ---------------------------------------------------------------- sidebar
 

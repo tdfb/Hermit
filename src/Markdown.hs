@@ -4,7 +4,7 @@
 -- | Turns a reply's Markdown into widgets. All model text is escaped, links are
 -- shown as plain text and images are never loaded, so nothing here can open a
 -- connection.
-module Markdown (renderMarkdown) where
+module Markdown (renderMarkdown, fences, codeBlock) where
 
 import CMarkGFM
 import Control.Monad
@@ -82,6 +82,32 @@ escape = T.concatMap one . T.filter (\c -> c >= ' ' || c == '\n' || c == '\t')
         one '\'' = "&#39;"
         one c = T.singleton c
 
+-- | Splits your own message at its ``` code blocks. Everything else stays just
+-- as typed. 'Right' is a block's language and contents; one that is never closed
+-- runs to the end.
+fences :: Text -> [Either Text (Text, Text)]
+fences = prose [] . T.lines
+  where
+    prose seen [] = flush seen
+    prose seen (l : rest) = case opening l of
+      Just (mark, language) ->
+        let (inside, remaining) = break (closes mark) rest
+        in flush seen ++ Right (language, T.intercalate "\n" inside) : prose [] (drop 1 remaining)
+      Nothing -> prose (l : seen) rest
+    flush seen =
+      let body = T.dropAround (== '\n') (T.intercalate "\n" (reverse seen))
+      in [ Left body | not (T.null body) ]
+    opening l =
+      let t = T.stripStart l
+          c = T.take 1 t
+          mark = T.takeWhile (\ch -> T.singleton ch == c) t
+          info = T.strip (T.drop (T.length mark) t)
+      in if c `elem` ["`", "~"] && T.length mark >= 3 && not ("`" `T.isInfixOf` info)
+           then Just (mark, T.takeWhile (/= ' ') info) else Nothing
+    closes mark l =
+      let t = T.strip l
+      in mark `T.isPrefixOf` t && T.all (== T.head mark) t
+
 ---------------------------------------------------------------- widgets
 
 renderMarkdown :: Text -> IO [Gtk.Widget]
@@ -111,7 +137,21 @@ sideways child = do
 widget :: Block -> IO Gtk.Widget
 widget (Prose place markup) = markupLabel markup >>= placed place
 widget Divider = new Gtk.Separator [#orientation := Gtk.OrientationHorizontal] >>= Gtk.toWidget
-widget (Code place language source) = do
+widget (Code place language source) = codeBlock language source >>= placed place
+widget (Table place rows) = do
+  grid <- new Gtk.Grid [#columnSpacing := 20, #rowSpacing := 6]
+  styled "table" grid
+  forM_ (zip [0 ..] rows) $ \(y, cells) ->
+    forM_ (zip [0 ..] cells) $ \(x, markup) -> do
+      cell <- markupLabel (if y == 0 then "<b>" <> markup <> "</b>" else markup)
+      set cell [#maxWidthChars := 40, #valign := Gtk.AlignStart]
+      #attach grid cell x y 1 1
+  set grid [#halign := Gtk.AlignStart]
+  placed place grid  -- cells wrap, so no scrolling box is needed
+
+-- | Code under its language and a copy button. Long lines scroll sideways.
+codeBlock :: Text -> Text -> IO Gtk.Widget
+codeBlock language source = do
   box <- new Gtk.Box [#orientation := Gtk.OrientationVertical]
   styled "code" box
   header <- new Gtk.Box [#orientation := Gtk.OrientationHorizontal]
@@ -125,14 +165,4 @@ widget (Code place language source) = do
   scroll <- sideways body
   #packStart box header False False 0
   #packStart box scroll False False 0
-  placed place box
-widget (Table place rows) = do
-  grid <- new Gtk.Grid [#columnSpacing := 20, #rowSpacing := 6]
-  styled "table" grid
-  forM_ (zip [0 ..] rows) $ \(y, cells) ->
-    forM_ (zip [0 ..] cells) $ \(x, markup) -> do
-      cell <- markupLabel (if y == 0 then "<b>" <> markup <> "</b>" else markup)
-      set cell [#maxWidthChars := 40, #valign := Gtk.AlignStart]
-      #attach grid cell x y 1 1
-  set grid [#halign := Gtk.AlignStart]
-  placed place grid  -- cells wrap, so no scrolling box is needed
+  Gtk.toWidget box
