@@ -28,7 +28,7 @@ import Markdown
 import Net (listModels, newLocal, newWeb)
 import Store
 import Theme
-import Vault (Key)
+import Vault
 import Widgets
 
 -- Ollama, then LM Studio. Pass a port on the command line to use another server.
@@ -80,7 +80,15 @@ main = do
   Gtk.settingsGetDefault >>= mapM_ (\s -> set s [#gtkLabelSelectOnFocus := False])
   apply <- newThemer
   loadTheme >>= apply
-  unlock >>= mapM_ (start ports apply)
+  openKey >>= \result -> case result of
+    Left problem -> alert problem
+    Right key -> do
+      old <- hasPassphraseVault
+      if not old then start ports apply key else
+        askOldPassphrase >>= mapM_ (\previous -> do
+          rekey previous key
+          removePassphraseVault
+          start ports apply key)
 
 start :: [Int] -> (Text -> IO ()) -> Key -> IO ()
 start ports apply key = do

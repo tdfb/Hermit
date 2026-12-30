@@ -1,10 +1,11 @@
 # Uses Ubuntu's GHC and Haskell packages: no cabal, stack or Hackage downloads.
 GHC ?= /usr/bin/ghc
 
-build/hermit: $(wildcard src/*.hs)
+build/hermit: $(wildcard src/*.hs) src/keyring.c
 	mkdir -p build
 	$(GHC) -O2 -threaded -split-sections -optl-s '-optl-Wl,-rpath,$$ORIGIN/../lib' \
-	  -Wall -isrc -outputdir build -o $@ src/Main.hs
+	  -Wall -isrc -outputdir build -o $@ src/Main.hs src/keyring.c \
+	  $(addprefix -optc,$(shell pkg-config --cflags libsecret-1)) -lsecret-1 -lglib-2.0
 
 appimage: build/hermit
 	sh packaging/build-appimage.sh
@@ -12,7 +13,8 @@ appimage: build/hermit
 deps:
 	sudo apt install ghc make curl file libghc-gi-gtk-dev libghc-aeson-dev \
 	  libghc-http-client-dev libghc-http-client-tls-dev libghc-network-uri-dev \
-  libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev
+  libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev \
+	  libsecret-1-dev pkg-config
 
 clean:
 	rm -rf build dist

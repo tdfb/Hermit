@@ -3,7 +3,7 @@
 -- | Saved chats: one encrypted file each in ~/.local/share/hermit/chats.
 -- Nothing here touches the network.
 module Store
-  ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat
+  ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat, rekey
   ) where
 
 import Control.Exception (IOException, handle)
@@ -97,6 +97,19 @@ loadChats key = handle (\(_ :: IOException) -> pure ([], 0)) $ do
       else pure Nothing  -- an old file that couldn't be converted
   let good = catMaybes chats
   pure (sortOn (Down . chatTime) good, length chats - length good)
+
+-- | Re-encrypt chats from one key to another. Files the old key can't open are
+-- left as they are.
+rekey :: Key -> Key -> IO ()
+rekey old new = do
+  dir <- chatDir
+  exists <- doesDirectoryExist dir
+  names <- if exists then listDirectory dir else pure []
+  forM_ [ T.pack (takeBaseName n) | n <- names, takeExtension n == ".chat" ] $ \ident ->
+    readChat old ident >>= mapM_ (\chat -> do
+      saveChat new chat
+      copy <- readChat new ident
+      unless (isJust copy) $ ioError (userError "a chat could not be re-encrypted"))
 
 -- | Earlier builds saved plain JSON. Encrypt those, and remove each original
 -- only once its encrypted copy has been read back.

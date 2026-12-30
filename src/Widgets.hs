@@ -4,7 +4,7 @@
 -- | Small GTK helpers and dialogs.
 module Widgets
   ( ui, styled, iconButton, copyButton, label, askPermission, confirm, promptText
-  , unlock
+  , alert, askOldPassphrase
   ) where
 
 import Control.Concurrent
@@ -88,48 +88,51 @@ promptText parent title current = do
   #destroy dialog
   pure (if r == 1 && not (T.null typed) then Just typed else Nothing)
 
--- | Ask for the passphrase, or for a new one on first run. 'Nothing' means quit.
-unlock :: IO (Maybe Key)
-unlock = do
-  exists <- vaultExists
+-- | A message with only a way out.
+alert :: Text -> IO ()
+alert message = do
+  dialog <- new Gtk.Dialog
+    [ #title := "Hermit", #defaultWidth := 420, #windowPosition := Gtk.WindowPositionCenter ]
+  _ <- #addButton dialog "Quit" 0
+  area <- #getContentArea dialog
+  set area [#spacing := 8, #margin := 14]
+  text <- label message
+  #packStart area text False False 0
+  #showAll dialog
+  _ <- #run dialog
+  #destroy dialog
+
+-- | Only for chats saved by the build that used a passphrase. 'Nothing' means quit.
+askOldPassphrase :: IO (Maybe Key)
+askOldPassphrase = do
   dialog <- new Gtk.Dialog
     [ #title := "Hermit", #defaultWidth := 400, #windowPosition := Gtk.WindowPositionCenter ]
   _ <- #addButton dialog "Quit" 0
-  _ <- #addButton dialog (if exists then "Unlock" else "Set passphrase") 1
+  _ <- #addButton dialog "Move my chats" 1
   area <- #getContentArea dialog
   set area [#spacing := 8, #margin := 14]
-  intro <- label $ if exists
-    then "Enter your passphrase to open your chats."
-    else "Choose a passphrase to encrypt your saved chats. You will need it every time Hermit opens. If you forget it, the chats can't be recovered."
-  let field placeholder = new Gtk.Entry
-        [ #visibility := False, #placeholderText := placeholder, #activatesDefault := True
-        , #inputPurpose := Gtk.InputPurposePassword ]
-  first <- field "Passphrase"
-  again <- field "Repeat passphrase"
+  intro <- label "Enter your passphrase one last time. Your chats will move to your Ubuntu login and you won't be asked again."
+  field <- new Gtk.Entry
+    [ #visibility := False, #placeholderText := "Passphrase", #activatesDefault := True
+    , #inputPurpose := Gtk.InputPurposePassword ]
   problem <- label ""
   styled "note" problem
   #packStart area intro False False 0
-  #packStart area first False False 0
-  unless exists $ #packStart area again False False 0
+  #packStart area field False False 0
   #packStart area problem False False 0
   #setDefaultResponse dialog 1
   #showAll dialog
 
-  let complain s = #setText problem s >> #grabFocus first >> ask
+  let complain s = #setText field "" >> #setText problem s >> #grabFocus field >> ask
       ask = do
         r <- #run dialog
         if r /= 1 then pure Nothing else do
-          one <- #getText first
-          two <- #getText again
-          if exists
-            then attempt (openVault one) >>= \result -> case result of
-              Left e -> complain e
-              Right Nothing -> #setText first "" >> complain "Wrong passphrase."
-              Right (Just key) -> pure (Just key)
-            else if T.length one < 8 then complain "Use at least 8 characters."
-            else if one /= two then complain "The two passphrases don't match."
-            else attempt (createVault one) >>= either complain (pure . Just)
-      attempt act = either (\e -> Left (T.pack (displayException (e :: IOException)))) Right <$> try act
+          typed <- #getText field
+          result <- try (openPassphraseVault typed)
+          case result of
+            Left e -> complain (T.pack (displayException (e :: IOException)))
+            Right Nothing -> complain "Wrong passphrase."
+            Right (Just key) -> pure (Just key)
   key <- ask
   #destroy dialog
   pure key
