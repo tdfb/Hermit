@@ -10,8 +10,8 @@ import Control.Monad
 import Data.GI.Base
 import Data.IORef
 import Data.Int (Int32)
-import Data.List (elemIndex, sortOn)
-import Data.Maybe (fromMaybe)
+import Data.List (elemIndex, sortOn, stripPrefix)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -28,6 +28,7 @@ import Agent
 import Attach
 import Context
 import Export
+import Folder (checkFolder, forgetFolder)
 import Net (contextLength, listModels, modelFolder, newLocal, newWeb)
 import Settings
 import Sizing
@@ -85,6 +86,9 @@ data App = App
   , local, web :: Manager
   , textSize :: Int -> IO ()         -- larger (1), smaller (-1), normal (0)
   , folder :: Gtk.Label              -- where the chosen model is stored
+  , chip :: Gtk.Box                  -- the folder attached to this chat
+  , chipName :: Gtk.Label
+  , attach, detach :: Gtk.Button
   }
 
 -- | A reply while it streams in.
@@ -215,9 +219,23 @@ build apply key savedChats = do
   go <- iconButton "go-up-symbolic" "Send (Enter)"
   set go [#name := "send"]
   #packEnd actions go False False 0
+  give <- iconButton "folder-open-symbolic" "Give this chat a folder to read"
+  #packStart actions give False False 0
+  tag <- hbox 6
+  set tag [#name := "folderchip", #halign := Gtk.AlignStart, #noShowAll := True]
+  tagIcon <- new Gtk.Image [#iconName := "folder-symbolic"]
+  tagName <- new Gtk.Label [#ellipsize := toEnum 2, #maxWidthChars := 60]
+  remove <- iconButton "window-close-symbolic" "Remove the folder from this chat"
+  #packStart tag tagIcon False False 0
+  #packStart tag tagName False False 0
+  #packStart tag remove False False 0
+  forM_ [tagIcon] #show
+  #show tagName
+  #show remove
   #packStart composer overlay False False 0
   #packStart composer actions False False 0
   #packStart bottom info False False 0
+  #packStart bottom tag False False 0
   #packStart bottom composer False False 0
   set bottom [#marginBottom := 14]
   #packStart main' bottom False False 0
@@ -271,6 +289,7 @@ build apply key savedChats = do
            <*> newIORef [] <*> newIORef ("", 0) <*> newIORef ""
            <*> pure key <*> newIORef Nothing
            <*> newLocal <*> newWeb <*> newTextSizer <*> pure stored
+           <*> pure tag <*> pure tagName <*> pure give <*> pure remove
 
   -- theme picker
   saved <- loadTheme
@@ -286,6 +305,8 @@ build apply key savedChats = do
   _ <- on hideBar #clicked $ #hide aside >> #show reveal
   _ <- on reveal #clicked $ #show aside >> #hide reveal
   _ <- on fresh #clicked $ startNew app
+  _ <- on give #clicked $ chooseFolder app
+  _ <- on remove #clicked $ setFolder app Nothing
   _ <- on find #searchChanged $ refreshList app
   _ <- on list #rowActivated $ \row -> do
          n <- #getIndex row
@@ -408,6 +429,49 @@ showFolder app = do
               _ -> path
         #setText (folder app) (T.filter (/= '\0') short)
         #setTooltipText (folder app) (Just ("Stored in " <> T.filter (/= '\0') path))
+
+---------------------------------------------------------------- folder
+
+showChip :: App -> IO ()
+showChip app = do
+  c <- readIORef (current app)
+  home <- getHomeDirectory
+  forM_ (chatFolder c) $ \path -> do
+    let short = case stripPrefix home path of
+          Just rest@(s : _) | s `elem` ['/', '\\'] -> "~" <> rest
+          _ -> path
+    #setText (chipName app) (T.pack short <> "  (read-only)")
+    #setTooltipText (chip app) (Just (T.pack path))
+  set (chip app) [#visible := isJust (chatFolder c)]
+
+chooseFolder :: App -> IO ()
+chooseFolder app = do
+  dialog <- Gtk.fileChooserNativeNew (Just "Choose a folder the model may read")
+    (Just (window app)) Gtk.FileChooserActionSelectFolder (Just "Attach") (Just "Cancel")
+  answer <- Gtk.nativeDialogRun dialog
+  chosen <- if answer == fromIntegral (fromEnum Gtk.ResponseTypeAccept)
+              then Gtk.fileChooserGetFilename dialog else pure Nothing
+  Gtk.nativeDialogDestroy dialog
+  forM_ chosen $ \path -> checkFolder path >>= \checked -> case checked of
+    Left why -> #setText (status app) why
+    Right real -> setFolder app (Just real)
+
+-- | Attach a folder to this chat, or take it away. Whatever the model read from
+-- the folder being removed is taken out of what it is sent from now on.
+setFolder :: App -> Maybe FilePath -> IO ()
+setFolder app new' = do
+  running <- readIORef (worker app)
+  c <- readIORef (current app)
+  when (running == Nothing && new' /= chatFolder c) $ do
+    let history = if isJust (chatFolder c) then forgetFolder (chatHistory c) else chatHistory c
+        changed = c { chatFolder = new', chatHistory = history }
+    writeIORef (measured app) ("", 0)  -- the server's count no longer applies
+    #setText (status app) ""
+    -- a chat with nothing in it yet is saved along with its first message
+    if null (chatLog c) then writeIORef (current app) changed else commit app changed
+    showChip app
+    ui $ checkContext app
+    #grabFocus (input app)
 
 ---------------------------------------------------------------- sidebar
 
@@ -537,6 +601,7 @@ render app = do
   forM_ [welcomeTop app, welcomeBottom app] $ \w -> set w [#visible := empty]
   set (scroller app) [#visible := not empty]
   set (temporaryMark app) [#visible := chatTemporary c]
+  showChip app
   showWelcome app
   writeIORef (stick app) True
   mapM_ (addEntry app) (chatLog c)
@@ -706,6 +771,8 @@ busy app yes = do
   set (chatList app) [#sensitive := not yes]
   set (newButton app) [#sensitive := not yes]
   set (picker app) [#sensitive := not yes]
+  set (attach app) [#sensitive := not yes]
+  set (detach app) [#sensitive := not yes]
   image <- new Gtk.Image [#iconName := if yes then "media-playback-stop-symbolic" else "go-up-symbolic"]
   set (send app) [#image := image, #tooltipText := if yes then "Stop (Esc)" else "Send (Enter)"]
 
@@ -784,10 +851,10 @@ sendMessage app port model old text = do
         , onText = ui . addText app model
         , onThought = ui . addThought app model
         , onNote = ui . addNote app
-        , askUser = askPermission (window app)
+        , askUser = askPermission (window app) (isJust (chatFolder old))
         }
   instructions <- maybe "" (T.take 8000) <$> loadSetting "instructions.txt"
-  t <- forkFinally (runTurn (local app) (web app) hooks port model instructions (chatHistory old) text) $ \result -> ui $ do
+  t <- forkFinally (runTurn (local app) (web app) hooks port model instructions (chatFolder old) (chatHistory old) text) $ \result -> ui $ do
     case result of
       Right (Just (history, prompt)) -> do
         modifyIORef (current app) (\c -> c { chatHistory = history })

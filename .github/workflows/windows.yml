@@ -64,6 +64,9 @@ jobs:
       - name: Build Hermit
         run: cabal build
 
+      - name: Check the folder boundary
+        run: cabal test --test-show-details=direct
+
       - name: Package
         shell: pwsh
         run: |

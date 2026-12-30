@@ -47,6 +47,7 @@ Needs Ubuntu 24.04 or newer on x86_64.
 ```sh
 make deps       # once: compiler and libraries from Ubuntu's repositories
 make appimage   # creates dist/Hermit-x86_64.AppImage
+make test       # checks that nothing outside an attached folder can be read
 ```
 
 The first `make appimage` downloads the AppImage tool and runtime from GitHub
@@ -65,6 +66,25 @@ ln -sf ~/Applications/Hermit-x86_64.AppImage ~/.local/bin/hermit
 
 If `hermit` is not found afterwards, log out and in again so that
 `~/.local/bin` is added to your `PATH`.
+
+## Folders
+
+The folder button under the message box gives **one chat** a folder to read.
+The model lists and opens files only when it needs them, and each look is noted
+in the chat.
+
+- **Read-only.** Nothing is written. Hidden files and folders are skipped, links
+  are not followed, and nothing outside the folder can be reached.
+- Your whole home folder, a drive or a network share can't be attached.
+- **Remove** it with the × above the message box. What the model read from it is
+  no longer sent to the model; replies that quoted it stay in the chat.
+- **Deleting the chat** deletes the folder's path and everything read, with the
+  chat. Your files are not touched.
+- What is read counts toward the model's context: up to 40 KB per read and
+  100 KB per message.
+- It needs a model that supports tool calling.
+- Web requests still ask every time. Look at the address: a file could talk the
+  model into putting its contents there.
 
 ## Windows
 
@@ -184,6 +204,7 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Agent.hs` | the tool loop and permission check |
 | `src/Store.hs` | saved chats |
 | `src/Attach.hs` | dropped files and chat titles |
+| `src/Folder.hs` | the folder attached to a chat |
 | `src/Context.hs` | the context warning |
 | `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |

@@ -20,12 +20,8 @@ import qualified GI.Gtk as Gtk
 import Network.URI (URI (..), URIAuth (..), parseURI, unEscapeString)
 import System.FilePath
 import System.IO
-#ifdef mingw32_HOST_OS
-import System.Directory (doesFileExist)
-#else
-import System.Posix.Files (getFileStatus, isRegularFile)
-#endif
 
+import Folder (isFile)
 import Widgets (ui)
 
 -- | Dropped files may take a message this far. It is about 30,000 tokens, which
@@ -133,13 +129,6 @@ onDisk ('/' : drive : ':' : rest) | isAsciiLetter drive = Just (drive : ':' : re
 onDisk _ = Nothing
 #else
 onDisk = Just
-#endif
-
-isFile :: FilePath -> IO Bool
-#ifdef mingw32_HOST_OS
-isFile = doesFileExist
-#else
-isFile path = isRegularFile <$> getFileStatus path  -- not a pipe or a device
 #endif
 
 -- | 'Left' says why the file was refused. 'room' is how many bytes still fit.

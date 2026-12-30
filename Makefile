@@ -16,7 +16,12 @@ deps:
   libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev \
 	  libsecret-1-dev pkg-config
 
+test:
+	mkdir -p build/test
+	$(GHC) -Wall -isrc -outputdir build/test -o build/test/folder test/FolderTest.hs
+	build/test/folder
+
 clean:
 	rm -rf build dist
 
-.PHONY: appimage deps clean
+.PHONY: appimage deps test clean
