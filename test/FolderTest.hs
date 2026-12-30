@@ -10,7 +10,7 @@ import System.Directory
 import System.Exit
 import System.FilePath
 #ifdef mingw32_HOST_OS
-import System.Process (callProcess)
+import System.Process (callCommand)
 #endif
 
 import Folder
@@ -30,7 +30,8 @@ main = do
   writeFile (top </> "long.txt") (unlines (map show [1 .. 20000 :: Int]))
 #ifdef mingw32_HOST_OS
   -- a junction, which needs no special rights to make
-  callProcess "cmd" ["/c", "mklink", "/J", top </> "link", outside]
+  -- through the shell: mklink is part of cmd, not a program
+  callCommand ("mklink /J \"" ++ (top </> "link") ++ "\" \"" ++ outside ++ "\"")
   let extra = [ "src\\..\\..\\outside\\secret.txt", outside </> "secret.txt", "\\\\localhost\\c$\\x"
               , "C:secret.txt", "src/main.py:stream", "CON", "src/nul.txt" ]
 #else
