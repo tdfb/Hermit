@@ -1,6 +1,7 @@
-#Vibecode warning
 
 # Hermit
+
+Warning: vibecoded.
 
 A small GTK chat window for models running on your own computer, written in
 Haskell. It works with anything that offers an OpenAI-compatible API on
