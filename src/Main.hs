@@ -46,9 +46,10 @@ import Transcript (ReplyView (..), smallButton)
 import Vault
 import Widgets
 
--- Ollama, then LM Studio. Pass a port on the command line to use another server.
+-- Ollama, LM Studio, then llama-server. Pass a port on the command line to use
+-- only that one.
 defaultPorts :: [Int]
-defaultPorts = [11434, 1234]
+defaultPorts = [11434, 1234, 8080]
 
 -- | Widest the conversation gets, in pixels.
 columnWidth :: Int32
@@ -397,6 +398,12 @@ stop :: App -> IO ()
 stop app = readIORef (worker app) >>= mapM_ (\t ->
   void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread
 
+-- | "a", or "a, b or c".
+oneOf :: [Text] -> Text
+oneOf [] = ""
+oneOf [a] = a
+oneOf as = T.intercalate ", " (init as) <> " or " <> last as
+
 -- | Look for a model server, and keep looking until one answers.
 discover :: App -> [Int] -> IO ()
 discover app ports = look False
@@ -407,8 +414,8 @@ discover app ports = look False
         then do
           unless told $ ui $ #setText (status app) $
             "Waiting for a model server on 127.0.0.1, port "
-            <> T.intercalate " or " (map (T.pack . show) ports)
-            <> ". Start Ollama or LM Studio's server."
+            <> oneOf (map (T.pack . show) ports)
+            <> ". Start Ollama, LM Studio or llama-server."
           threadDelay 3000000
           look True
         else ui $ do
@@ -416,7 +423,7 @@ discover app ports = look False
           remembered <- loadSetting "model"
           writeIORef (models app) found
           writeIORef (picking app) True
-          forM_ found $ \(_, m) -> #appendText (picker app) m
+          forM_ found $ \(_, m) -> #appendText (picker app) (modelTitle m)
           writeIORef (picking app) False
           pickModel app (fromMaybe 0 (remembered >>= (`elemIndex` map snd found)))
           selectModelOf app =<< readIORef (current app)
@@ -435,7 +442,7 @@ selected app = do
   pure $ if i >= 0 && fromIntegral i < length found then Just (found !! fromIntegral i) else Nothing
 
 showWelcome :: App -> IO ()
-showWelcome app = selected app >>= \m -> #setText (welcome app) (maybe "Hermit" snd m)
+showWelcome app = selected app >>= \m -> #setText (welcome app) (maybe "Hermit" (modelTitle . snd) m)
 
 -- | Say beside the model's name where the server keeps it.
 showFolder :: App -> IO ()
