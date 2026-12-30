@@ -66,6 +66,27 @@ ln -sf ~/Applications/Hermit-x86_64.AppImage ~/.local/bin/hermit
 If `hermit` is not found afterwards, log out and in again so that
 `~/.local/bin` is added to your `PATH`.
 
+## Windows
+
+Windows support is new. It is built and given a short automatic test on a
+Windows server, and has not been tried on a desktop PC.
+
+**Get it:** open the repository's Actions tab, choose the latest successful
+"Windows" run and download `Hermit-windows-x86_64` (you need to be signed in to
+GitHub). Unzip it anywhere and run `hermit.exe`. The program is not signed, so
+Windows may warn you the first time.
+
+What differs from Linux:
+
+- The chat key is kept in Windows Credential Manager, as
+  `io.github.tdfb.Hermit/chat-key`.
+- Chats and preferences are in `%APPDATA%\hermit`. Standing instructions go in
+  `%APPDATA%\hermit\instructions.txt`; Notepad is fine for writing it.
+- The System theme is light, even if Windows is in dark mode. Pick Dracula or
+  Julia for dark.
+
+The build is defined in [`.github/workflows/windows.yml`](.github/workflows/windows.yml).
+
 ## Use
 
 ```sh
@@ -167,6 +188,7 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |
 | `src/Keyring.hs`, `src/keyring.c` | the login keyring |
+| `src/keyring_win.c` | the same for Windows |
 | `src/Markdown.hs` | formatting replies |
 | `src/Main.hs` | the window |
 | `src/Transcript.hs` | message widgets |
