@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
 
--- | A small ring that fills as a chat fills the model's context.
+-- | A small ring that fills as a chat fills the model's context, and says how
+-- full it is when clicked.
 module Gauge (newGauge) where
 
 import Control.Monad
@@ -12,12 +13,23 @@ import GI.Cairo.Render.Connector (renderWithContext)
 import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
 
--- | The ring, and a way to set how full it is (Nothing if not known) and what
--- hovering over it says.
-newGauge :: IO (Gtk.DrawingArea, Maybe Double -> Text -> IO ())
+import Widgets
+
+-- | The ring, as a button, and a way to set how full it is (Nothing if not
+-- known) and what clicking it says.
+newGauge :: IO (Gtk.Button, Maybe Double -> Text -> IO ())
 newGauge = do
-  area <- new Gtk.DrawingArea
-    [#widthRequest := 20, #heightRequest := 20, #valign := Gtk.AlignCenter, #marginEnd := 10]
+  area <- new Gtk.DrawingArea [#widthRequest := 20, #heightRequest := 20]
+  button <- new Gtk.Button
+    [#valign := Gtk.AlignCenter, #marginEnd := 6, #focusOnClick := False]
+  styled "flat" button
+  #add button area
+  note <- label ""
+  set note [#maxWidthChars := 36, #margin := 10]
+  popover <- new Gtk.Popover [#relativeTo := button, #position := Gtk.PositionTypeTop]
+  styled "note-popup" popover
+  #add popover note
+  _ <- on button #clicked $ #show note >> #popup popover
   level <- newIORef Nothing
   _ <- on area #draw $ \context -> do
     full <- readIORef level
@@ -53,9 +65,9 @@ newGauge = do
         Cairo.arc x y radius (-pi / 2) (-pi / 2 + 2 * pi * max 0.03 (min 1 f))
         Cairo.stroke
     pure True
-  let set' full tip = do
+  let set' full said = do
         writeIORef level full
-        set area [#tooltipText := tip]
+        #setText note said
         #queueDraw area
   set' Nothing "Context use shows here after a reply, if the server reports its context length."
-  pure (area, set')
+  pure (button, set')

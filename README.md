@@ -133,6 +133,10 @@ used last.
 | Ctrl and + or − | larger or smaller text (Ctrl+0 for normal) |
 | Esc | stop a reply, or cancel an edit |
 
+- To answer one part of a reply, select it and click **Reply** (also in the
+  right-click menu). It goes into the message box as a quotation, and you can add
+  more than one. A selection stays within one paragraph, list item, table cell or
+  code block.
 - Beside the model's name is the folder it is stored in, when the server says
   (Ollama and llama-server do; LM Studio doesn't). Hermit doesn't search your
   files for it.
@@ -148,7 +152,7 @@ used last.
   use the same space.
 - A reasoning model's thinking is folded under **Thought**.
 - The small ring beside the send button fills as the chat fills the model's
-  context. Hover over it for the figure. It turns a warning colour at 80% and
+  context. Click it for the figure. It turns a warning colour at 80% and
   another when the chat no longer fits. It works once the model has answered at
   least once since Hermit started, and needs a server that reports its context
   length (Ollama, LM Studio or llama-server). The count is an estimate.

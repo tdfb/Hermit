@@ -4,12 +4,13 @@
 -- | Turns a reply's Markdown into widgets. All model text is escaped, links are
 -- shown as plain text and images are never loaded, so nothing here can open a
 -- connection.
-module Markdown (renderMarkdown, fences, codeBlock) where
+module Markdown (renderMarkdown, Piece (..), pieces, quotation, codeBlock) where
 
 import CMarkGFM
 import Control.Monad
 import Data.GI.Base
 import Data.Int (Int32)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified GI.Gtk as Gtk
@@ -82,21 +83,33 @@ escape = T.concatMap one . T.filter (\c -> c >= ' ' || c == '\n' || c == '\t')
         one '\'' = "&#39;"
         one c = T.singleton c
 
--- | Splits your own message at its ``` code blocks. Everything else stays just
--- as typed. 'Right' is a block's language and contents; one that is never closed
--- runs to the end.
-fences :: Text -> [Either Text (Text, Text)]
-fences = prose [] . T.lines
+-- | A part of your own message.
+data Piece
+  = Plain Text
+  | Quote Text         -- ^ without its @>@ marks
+  | Fenced Text Text   -- ^ language, contents
+
+-- | Splits your own message at its ``` code blocks and @>@ quotations.
+-- Everything else stays just as typed. A block that is never closed runs to the
+-- end.
+pieces :: Text -> [Piece]
+pieces = prose [] . T.lines
   where
     prose seen [] = flush seen
     prose seen (l : rest) = case opening l of
       Just (mark, language) ->
         let (inside, remaining) = break (closes mark) rest
-        in flush seen ++ Right (language, T.intercalate "\n" inside) : prose [] (drop 1 remaining)
-      Nothing -> prose (l : seen) rest
+        in flush seen ++ Fenced language (T.intercalate "\n" inside) : prose [] (drop 1 remaining)
+      Nothing
+        | Just _ <- quoted' l ->
+            let (quote, remaining) = span (isJust . quoted') (l : rest)
+            in flush seen ++ Quote (T.intercalate "\n" (mapMaybe quoted' quote)) : prose [] remaining
+        | otherwise -> prose (l : seen) rest
+    -- "> text", or ">" for an empty line; not the ">>>" of a Python session
+    quoted' l = if l == ">" then Just "" else T.stripPrefix "> " l
     flush seen =
       let body = T.dropAround (== '\n') (T.intercalate "\n" (reverse seen))
-      in [ Left body | not (T.null body) ]
+      in [ Plain body | not (T.null body) ]
     opening l =
       let t = T.stripStart l
           c = T.take 1 t
@@ -107,6 +120,14 @@ fences = prose [] . T.lines
     closes mark l =
       let t = T.strip l
       in mark `T.isPrefixOf` t && T.all (== T.head mark) t
+
+-- | Selected text as it goes into your message: marked with @>@, or between
+-- fences if it is code, so its layout is kept.
+quotation :: Bool -> Text -> Text
+quotation False = T.intercalate "\n" . map (\l -> if T.null l then ">" else "> " <> l) . T.lines
+quotation True = \code ->
+  let mark = if any (T.isPrefixOf "```" . T.stripStart) (T.lines code) then "~~~~" else "```"
+  in T.intercalate "\n" [mark, code, mark]
 
 ---------------------------------------------------------------- widgets
 
