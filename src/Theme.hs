@@ -4,15 +4,14 @@
 -- To add a theme, add a line to 'themes'.
 module Theme (themeNames, newThemer, loadTheme, saveTheme) where
 
-import Control.Exception (IOException, handle)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
-import qualified Data.Text.IO as TIO
 import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
-import System.Directory
-import System.FilePath ((</>))
+
+import Settings
 
 data Palette = Palette
   { side, bg, raised, fg, muted, border, accent, model, notes :: Text }
@@ -73,6 +72,8 @@ layout =
   , rule ".bubble" ["background-color: @hm_raised", "border-radius: 18px", "padding: 9px 16px"]
   , rule ".model" ["font-weight: bold", "color: @hm_model"]
   , rule ".note" ["color: @hm_notes", "font-size: 90%"]
+  , rule ".thought" ["color: @hm_muted", "font-size: 90%"]
+  , rule ".thought label" ["color: @hm_muted"]
   , rule "#status" ["color: @hm_muted", "font-size: 90%"]
   , rule ".code" ["background-color: @hm_side", "border: 1px solid @hm_border", "border-radius: 10px", "padding: 4px 12px 8px 12px"]
   , rule ".codelang" ["color: @hm_muted", "font-size: 85%"]
@@ -93,6 +94,8 @@ overrides =
   , rule "dialog button:focus, entry:focus" ["border-color: @hm_accent"]
   , rule "menu, menu > arrow, menuitem, treeview.view" ["background-color: @hm_raised", "color: @hm_fg", "border-color: @hm_border"]
   , rule "menuitem:hover, treeview.view:selected" ["background-color: @hm_border"]
+  , rule "placessidebar, placessidebar list, placessidebar viewport, filechooser #pathbarbox"
+      ["background-color: @hm_side", "color: @hm_fg"]
   , rule "scrollbar" ["background-color: transparent", "border: none"]
   , rule "scrollbar slider" ["background-color: @hm_border"]
   ]
@@ -109,18 +112,8 @@ newThemer = do
     Gtk.cssProviderLoadFromData provider $ encodeUtf8 $ T.unlines $
       colours chosen ++ layout ++ maybe [] (const overrides) chosen
 
-themeFile :: IO FilePath
-themeFile = (</> "theme") <$> getXdgDirectory XdgConfig "hermit"
-
 loadTheme :: IO Text
-loadTheme = handle missing $ T.strip <$> (themeFile >>= TIO.readFile)
-  where missing :: IOException -> IO Text
-        missing _ = pure "System"
+loadTheme = fromMaybe "System" <$> loadSetting "theme"
 
 saveTheme :: Text -> IO ()
-saveTheme name = handle ignore $ do
-  path <- themeFile
-  getXdgDirectory XdgConfig "hermit" >>= createDirectoryIfMissing True
-  TIO.writeFile path name
-  where ignore :: IOException -> IO ()
-        ignore _ = pure ()
+saveTheme = saveSetting "theme"

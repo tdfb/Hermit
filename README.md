@@ -8,7 +8,7 @@ The layout follows Open WebUI: saved chats in a collapsible sidebar (grouped by
 date, searchable, rename and delete), a model picker at the top left, and a
 rounded message box. Replies are formatted from Markdown, with code blocks you
 can copy. It deliberately leaves out workspaces, notes, channels, folders,
-voice and attachments.
+voice and image attachments.
 
 ## Network behaviour
 
@@ -70,9 +70,29 @@ hermit          # looks for Ollama (port 11434) and LM Studio (port 1234)
 hermit 8080     # or name the port of another server, such as llama-server
 ```
 
-For LM Studio, start its local server first.
+For LM Studio, start its local server first. If no server is running yet,
+Hermit keeps checking and connects when one appears. It remembers the model you
+used last.
 
 - Enter sends, Shift+Enter starts a new line.
+
+| Key | Does |
+| --- | --- |
+| Ctrl+N | new chat |
+| Ctrl+K | search chats |
+| Ctrl+B | show or hide the sidebar |
+| Esc | stop a reply, or cancel an edit |
+
+- The pencil under your last message lets you change it and send it again. The
+  arrow beside Copy asks for a new reply. **Both replace the old reply**, so
+  copy it first if you want to keep it.
+- Drop a text file on the chat area to put its contents in your message, where
+  you can see and trim what will be sent. Up to 100 KB per file, five at a time.
+- A reasoning model's thinking is folded under **Thought**.
+- **Export…** in a chat's menu saves it as a Markdown file. **That file is not
+  encrypted**, though only your account can read it. A message holding images or
+  HTML is written as a code block, so opening the file loads nothing from the
+  internet.
 - A reply is shown as typed while it arrives, and formatted when it finishes.
 - A reply you stop stays on screen but is not remembered by the model.
 - A fetched page is cut to 8000 characters. If a model seems to lose track
@@ -88,14 +108,15 @@ in. **If the keyring is lost or reset, your chats can't be recovered.** To start
 over, delete `~/.local/share/hermit`.
 
 - One file per chat in `~/.local/share/hermit/chats`, holding the title,
-  messages and any pages the model fetched. Deleting a chat deletes its file.
+  messages, any files you dropped in, the model's thinking and any pages it
+  fetched. Deleting a chat deletes its file.
 - Files are sealed with ChaCha20-Poly1305. The key is named "Hermit chat
   encryption key" in the Passwords and Keys app.
 - Chats from the build that used a passphrase are moved over the first time you
   open this one.
 - Plain-text chats from an earlier build are encrypted the first time you open
   Hermit. Their old contents may still be recoverable from the disk.
-- The theme choice (`~/.config/hermit/theme`) is not encrypted.
+- The theme and last model (in `~/.config/hermit`) are not encrypted.
 
 This keeps your chats from other user accounts and from someone who copies the
 files or removes the disk. It does **not** protect them from anyone using your
@@ -116,12 +137,17 @@ Code's theme file). Pick one at the bottom of the sidebar.
 | `src/Net.hs` | every network connection |
 | `src/Agent.hs` | the tool loop and permission check |
 | `src/Store.hs` | saved chats |
+| `src/Attach.hs` | dropped files |
+| `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |
 | `src/Keyring.hs`, `src/keyring.c` | the login keyring |
 | `src/Markdown.hs` | formatting replies |
 | `src/Main.hs` | the window |
+| `src/Transcript.hs` | message widgets |
+| `src/Think.hs` | `<think>` tags |
 | `src/Widgets.hs` | dialogs and GTK helpers |
 | `src/Theme.hs` | layout styling and colours |
+| `src/Settings.hs` | the theme and last model |
 
 ## License
 
