@@ -14,11 +14,13 @@ import Network.HTTP.Client (Manager)
 import Network.URI (URI)
 
 import Net
+import Think
 
 -- | How a turn talks to the window.
 data Hooks = Hooks
   { onStatus :: Text -> IO ()
   , onText :: Text -> IO ()
+  , onThought :: Text -> IO ()
   , onNote :: Text -> IO ()
   , askUser :: URI -> IO Bool  -- ^ blocks until you answer
   }
@@ -62,7 +64,7 @@ runTurn local web hooks port model past text = do
               ++ [ "tools" .= [fetchTool] | offer ]
         onStatus hooks "Waiting for the model…"
         answer <- streamChat local port body $ \event -> case event of
-          Thinking -> onStatus hooks "Thinking…"
+          Thinking t -> onStatus hooks "" >> onThought hooks t
           Chunk c -> onStatus hooks "" >> onText hooks c
         case answer of
           Left err
@@ -82,7 +84,7 @@ runTurn local web hooks port model past text = do
             | otherwise -> pure (Just (msgs ++ [assistant said []]))
 
       assistant said calls = object $
-        [ "role" .= ("assistant" :: Text), "content" .= said ]
+        [ "role" .= ("assistant" :: Text), "content" .= snd (splitThink said) ]
         ++ [ "tool_calls" .= map encodeCall calls | not (null calls) ]
       encodeCall c = object
         [ "id" .= callId c, "type" .= ("function" :: Text)

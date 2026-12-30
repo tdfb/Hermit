@@ -3,12 +3,14 @@
 -- | Saved chats: one encrypted file each in ~/.local/share/hermit/chats.
 -- Nothing here touches the network.
 module Store
-  ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat, rekey
+  ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat, rekey, rewind
   ) where
 
 import Control.Exception (IOException, handle)
 import Control.Monad
 import Data.Aeson hiding (Key)
+import qualified Data.Aeson as Aeson
+import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
@@ -25,8 +27,10 @@ import Vault
 
 -- | One thing shown in the transcript.
 data Entry
-  = User Text
-  | Reply Text Text  -- ^ model name, text
+  -- | Your message, and how long 'chatHistory' was before it was sent, which
+  -- is where to cut to take it back. Unknown for chats from older builds.
+  = User Text (Maybe Int)
+  | Reply Text Text Text  -- ^ model name, its thinking, its answer
   | Note Text
 
 data Chat = Chat
@@ -38,16 +42,17 @@ data Chat = Chat
   }
 
 instance ToJSON Entry where
-  toJSON (User t) = object ["kind" .= ("user" :: Text), "text" .= t]
-  toJSON (Reply m t) = object ["kind" .= ("reply" :: Text), "model" .= m, "text" .= t]
+  toJSON (User t base) = object ["kind" .= ("user" :: Text), "text" .= t, "base" .= base]
+  toJSON (Reply m thought t) =
+    object ["kind" .= ("reply" :: Text), "model" .= m, "thought" .= thought, "text" .= t]
   toJSON (Note t) = object ["kind" .= ("note" :: Text), "text" .= t]
 
 instance FromJSON Entry where
   parseJSON = withObject "entry" $ \o -> do
     kind <- o .: "kind"
     case kind :: Text of
-      "user" -> User <$> o .: "text"
-      "reply" -> Reply <$> o .: "model" <*> o .: "text"
+      "user" -> User <$> o .: "text" <*> o .:? "base"
+      "reply" -> Reply <$> o .: "model" <*> o .:? "thought" .!= "" <*> o .: "text"
       "note" -> Note <$> o .: "text"
       _ -> fail "unknown entry"
 
@@ -143,3 +148,28 @@ saveChat key c = do
 
 deleteChat :: Text -> IO ()
 deleteChat ident = chatFile ident >>= \path -> doesFileExist path >>= (`when` removeFile path)
+
+-- | The chat as it was before your last message, and that message.
+rewind :: Chat -> Maybe (Chat, Text)
+rewind c = case break isUser (reverse (chatLog c)) of
+  (after, User text base : before) ->
+    let history = maybe (guessed after text) (`take` chatHistory c) base
+    in Just (c { chatLog = reverse before, chatHistory = history }, text)
+  _ -> Nothing
+  where
+    isUser (User _ _) = True
+    isUser _ = False
+    -- For older chats: drop the last exchange from the history only if it
+    -- clearly got there.
+    guessed after text = case break (isRole "user") (reverse (chatHistory c)) of
+      (_, asked : earlier)
+        | field "content" asked == Just text
+        , any isReply after, not (any failed after) -> reverse earlier
+      _ -> chatHistory c
+    isReply (Reply _ _ _) = True
+    isReply _ = False
+    failed (Note n) = any (`T.isPrefixOf` n) ["Stopped.", "Error:", "Server error:"]
+    failed _ = False
+    isRole r v = field "role" v == Just r
+    field :: Aeson.Key -> Value -> Maybe Text
+    field name = parseMaybe (withObject "message" (.: name))

@@ -24,10 +24,15 @@ import System.Exit (die)
 import Text.Read (readMaybe)
 
 import Agent
-import Markdown
+import Attach
+import Export
 import Net (listModels, newLocal, newWeb)
+import Settings
 import Store
 import Theme
+import Think
+import qualified Transcript as View
+import Transcript (ReplyView (..), smallButton)
 import Vault
 import Widgets
 
@@ -42,6 +47,7 @@ columnWidth = 760
 data App = App
   { window :: Gtk.Window
   -- sidebar
+  , sidebar :: Gtk.Box
   , showSidebar :: Gtk.Button
   , newButton :: Gtk.Button
   , search :: Gtk.SearchEntry
@@ -62,10 +68,23 @@ data App = App
   , chats :: IORef [Chat]             -- saved chats
   , current :: IORef Chat
   , pending :: IORef [Entry]          -- the reply being written, newest first
-  , live :: IORef (Maybe (Gtk.Box, Gtk.Label, IORef Text))  -- where it is written
+  , live :: IORef (Maybe Live)        -- where it is written
+  , userRow, replyRow :: IORef (Maybe Gtk.Box)  -- under your last message and its reply
+  , offered :: IORef [IO ()]          -- removes the retry and edit buttons now shown
+  , editing :: IORef (Maybe Text)     -- while editing: what was in the box before
+  , picking :: IORef Bool             -- the program, not you, is changing the model
   , vault :: Key                     -- encrypts the saved chats
   , worker :: IORef (Maybe ThreadId)
   , local, web :: Manager
+  }
+
+-- | A reply while it streams in.
+data Live = Live
+  { liveView :: ReplyView
+  , liveShown :: Gtk.Label        -- the answer as typed so far
+  , liveSource :: IORef Text      -- the answer, for the copy button
+  , liveRaw :: IORef Text         -- content as received, may hold <think> tags
+  , liveReasoning :: IORef Text   -- thinking sent separately
   }
 
 main :: IO ()
@@ -201,6 +220,19 @@ build apply key savedChats = do
       writeIORef margin side
       ui $ forM_ [messages, bottom] $ \w -> set w [#marginStart := side, #marginEnd := side]
 
+  -- The message box grows with its text, but GTK can leave it scrolled as if it
+  -- were still small (a dropped file does this). Never scroll past the end.
+  inner <- #getVadjustment typing
+  let clamp = do
+        value <- get inner #value
+        upper <- get inner #upper
+        page <- get inner #pageSize
+        height <- fromIntegral <$> #getAllocatedHeight text
+        let end = max 0 (upper - max page height)
+        when (value > end) $ set inner [#value := end]
+  _ <- on inner #changed $ ui clamp
+  _ <- on inner #valueChanged $ ui clamp
+
   -- follow new text unless you have scrolled up
   atBottom <- newIORef True
   adj <- #getVadjustment scroll
@@ -212,13 +244,16 @@ build apply key savedChats = do
   _ <- on adj #changed $ readIORef atBottom >>= \yes ->
          when yes (lowest >>= \y -> set adj [#value := y])
 
-  app <- App win reveal fresh find list <$> newIORef []
+  app <- App win aside reveal fresh find list <$> newIORef []
            <*> pure combo <*> pure above <*> pure below <*> pure title
            <*> pure scroll <*> pure messages <*> pure atBottom <*> pure info <*> pure text <*> pure go
            <*> newIORef []
            <*> newIORef savedChats
            <*> (newChat >>= newIORef)
-           <*> newIORef [] <*> newIORef Nothing <*> pure key <*> newIORef Nothing
+           <*> newIORef [] <*> newIORef Nothing
+           <*> newIORef Nothing <*> newIORef Nothing <*> newIORef [] <*> newIORef Nothing
+           <*> newIORef False
+           <*> pure key <*> newIORef Nothing
            <*> newLocal <*> newWeb
 
   -- theme picker
@@ -240,12 +275,14 @@ build apply key savedChats = do
          n <- #getIndex row
          ids <- readIORef (rows app)
          forM_ (ids !! fromIntegral n) (openChat app)
-  _ <- on combo #changed $ showWelcome app
+  _ <- on combo #changed $ do
+         showWelcome app
+         byProgram <- readIORef (picking app)
+         unless byProgram $ selected app >>= mapM_ (saveSetting "model" . snd)
   buffer <- #getBuffer text
   _ <- on buffer #changed $ #getCharCount buffer >>= \n -> set hint [#visible := n == 0]
   _ <- on go #clicked $ readIORef (worker app) >>= \running -> case running of
-         -- killThread can block, so don't do it on the GTK thread.
-         Just t -> void (forkIO (killThread t))
+         Just _ -> stop app
          Nothing -> submit app
   _ <- on text #keyPressEvent $ \event -> do
          pressed <- get event #keyval
@@ -257,23 +294,69 @@ build apply key savedChats = do
                when (running == Nothing) (submit app)
              pure True
            else pure False
+  _ <- on win #keyPressEvent $ shortcut app
+  acceptFileDrops text main' (#setText info)
   pure app
 
+-- | Ctrl+N new chat, Ctrl+K search, Ctrl+B sidebar, Esc stop or cancel.
+shortcut :: App -> Gdk.EventKey -> IO Bool
+shortcut app event = do
+  pressed <- get event #keyval >>= Gdk.keyvalToLower
+  mods <- get event #state
+  running <- readIORef (worker app)
+  edit <- readIORef (editing app)
+  let ctrl = Gdk.ModifierTypeControlMask `elem` mods
+             && Gdk.ModifierTypeMod1Mask `notElem` mods
+             && Gdk.ModifierTypeShiftMask `notElem` mods
+      done act = act >> pure True
+  case pressed of
+    Gdk.KEY_n | ctrl -> done $ when (running == Nothing) (startNew app)
+    Gdk.KEY_k | ctrl -> done $ showBar app True >> #grabFocus (search app)
+    Gdk.KEY_b | ctrl -> done $ get (sidebar app) #visible >>= showBar app . not
+    Gdk.KEY_Escape
+      | running /= Nothing -> done $ stop app
+      | edit /= Nothing -> done $ cancelEdit app
+    _ -> pure False
+
+showBar :: App -> Bool -> IO ()
+showBar app yes = do
+  set (sidebar app) [#visible := yes]
+  set (showSidebar app) [#visible := not yes]
+
+stop :: App -> IO ()
+stop app = readIORef (worker app) >>= mapM_ (\t ->
+  void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread
+
+-- | Look for a model server, and keep looking until one answers.
 discover :: App -> [Int] -> IO ()
-discover app ports = do
-  found <- concat <$> forM ports (\p -> map ((,) p) <$> listModels (local app) p)
-  ui $ do
-    writeIORef (models app) found
-    forM_ found $ \(_, m) -> #appendText (picker app) m
-    if null found
-      then #setText (status app) $
-             "No model server answered on 127.0.0.1, port "
-             <> T.intercalate " or " (map (T.pack . show) ports)
-             <> ". Start Ollama or LM Studio's server, then reopen Hermit."
-      else do
-        #setActive (picker app) 0
-        selectModelOf app =<< readIORef (current app)
-    showWelcome app
+discover app ports = look False
+  where
+    look told = do
+      found <- concat <$> forM ports (\p -> map ((,) p) <$> listModels (local app) p)
+      if null found
+        then do
+          unless told $ ui $ #setText (status app) $
+            "Waiting for a model server on 127.0.0.1, port "
+            <> T.intercalate " or " (map (T.pack . show) ports)
+            <> ". Start Ollama or LM Studio's server."
+          threadDelay 3000000
+          look True
+        else ui $ do
+          when told $ #setText (status app) ""
+          remembered <- loadSetting "model"
+          writeIORef (models app) found
+          writeIORef (picking app) True
+          forM_ found $ \(_, m) -> #appendText (picker app) m
+          writeIORef (picking app) False
+          pickModel app (fromMaybe 0 (remembered >>= (`elemIndex` map snd found)))
+          selectModelOf app =<< readIORef (current app)
+          showWelcome app
+
+pickModel :: App -> Int -> IO ()
+pickModel app i = do
+  writeIORef (picking app) True
+  #setActive (picker app) (fromIntegral i)
+  writeIORef (picking app) False
 
 selected :: App -> IO (Maybe (Int, Text))
 selected app = do
@@ -288,8 +371,8 @@ showWelcome app = selected app >>= \m -> #setText (welcome app) (maybe "Hermit" 
 
 matches :: Text -> Chat -> Bool
 matches query c = any (T.isInfixOf (T.toCaseFold query) . T.toCaseFold) (chatTitle c : map body (chatLog c))
-  where body (User t) = t
-        body (Reply _ t) = t
+  where body (User t _) = t
+        body (Reply _ _ t) = t
         body (Note t) = t
 
 refreshList :: App -> IO ()
@@ -334,8 +417,10 @@ chatRow app c = do
   _ <- on more #clicked $ do
     menu <- new Gtk.Menu []
     rename <- new Gtk.MenuItem [#label := "Rename"]
+    export <- new Gtk.MenuItem [#label := "Export…"]
     delete <- new Gtk.MenuItem [#label := "Delete"]
     #append menu rename
+    #append menu export
     #append menu delete
     _ <- on rename #activate $ promptText (window app) "Rename chat" (chatTitle c) >>= mapM_ (\new' -> do
            let apply x = if chatId x == chatId c then x { chatTitle = new' } else x
@@ -343,6 +428,9 @@ chatRow app c = do
            modifyIORef (current app) apply
            readIORef (chats app) >>= mapM_ (store app) . filter ((== chatId c) . chatId)
            ui (refreshList app))
+    _ <- on export #activate $ do
+           latest <- filter ((== chatId c) . chatId) <$> readIORef (chats app)
+           mapM_ (exportChat (window app) (#setText (status app))) (take 1 latest)
     _ <- on delete #activate $ do
            yes <- confirm (window app) ("Delete “" <> chatTitle c <> "”? This can't be undone.") "Delete"
            when yes $ do
@@ -358,6 +446,7 @@ chatRow app c = do
 
 startNew :: App -> IO ()
 startNew app = do
+  cancelEdit app
   newChat >>= writeIORef (current app)
   ui $ refreshList app >> render app >> #grabFocus (input app)
 
@@ -365,6 +454,7 @@ openChat :: App -> Text -> IO ()
 openChat app ident = do
   found <- filter ((== ident) . chatId) <$> readIORef (chats app)
   forM_ (take 1 found) $ \c -> do
+    cancelEdit app
     writeIORef (current app) c
     selectModelOf app c
     render app
@@ -374,8 +464,8 @@ openChat app ident = do
 selectModelOf :: App -> Chat -> IO ()
 selectModelOf app c = do
   found <- map snd <$> readIORef (models app)
-  case [ m | Reply m _ <- reverse (chatLog c) ] of
-    (m : _) | Just i <- elemIndex m found -> #setActive (picker app) (fromIntegral i)
+  case [ m | Reply m _ _ <- reverse (chatLog c) ] of
+    (m : _) | Just i <- elemIndex m found -> pickModel app i
     _ -> pure ()
 
 store :: App -> Chat -> IO ()
@@ -389,80 +479,152 @@ render :: App -> IO ()
 render app = do
   c <- readIORef (current app)
   #getChildren (column app) >>= mapM_ #destroy
+  writeIORef (userRow app) Nothing
+  writeIORef (replyRow app) Nothing
+  writeIORef (offered app) []
   let empty = null (chatLog c)
   forM_ [welcomeTop app, welcomeBottom app] $ \w -> set w [#visible := empty]
   set (scroller app) [#visible := not empty]
   showWelcome app
   writeIORef (stick app) True
   mapM_ (addEntry app) (chatLog c)
+  offerActions app
 
 -- | Append one entry to the screen.
 addEntry :: App -> Entry -> IO ()
-addEntry app entry = do
-  case entry of
-    User t -> do
-      l <- label t
-      set l [#selectable := True, #halign := Gtk.AlignEnd, #marginStart := 80]
-      styled "bubble" l
-      #packStart (column app) l False False 0
-    Reply m t -> do
-      body <- newIORef t >>= addReply app m
-      fill body t
-    Note t -> do
-      l <- label t
-      set l [#selectable := True]
-      styled "note" l
-      #packStart (column app) l False False 0
-  #showAll (column app)
+addEntry app entry = case entry of
+  User t _ -> do
+    View.addUser (column app) t >>= writeIORef (userRow app) . Just
+    writeIORef (replyRow app) Nothing
+  Reply m thought t -> do
+    source <- newIORef t
+    view <- View.addReply (column app) m source
+    writeIORef (replyRow app) (Just (replyButtons view))
+    View.showThought view True thought
+    unless (T.null t) $ View.fill (replyBody view) t >> #show (replyCopy view)
+  Note t -> View.addNote (column app) t
 
--- | The frame around a reply: model name, body, and a button copying the source.
-addReply :: App -> Text -> IORef Text -> IO Gtk.Box
-addReply app model source = do
-  box <- vbox 4
-  who <- label model
-  styled "model" who
-  body <- vbox 8
-  copy <- copyButton (readIORef source)
-  set copy [#halign := Gtk.AlignStart]
-  #packStart box who False False 0
-  #packStart box body False False 0
-  #packStart box copy False False 0
-  #packStart (column app) box False False 0
-  pure body
+-- | Put "edit" under your last message and "try again" under its reply.
+offerActions :: App -> IO ()
+offerActions app = do
+  withdrawActions app
+  c <- readIORef (current app)
+  forM_ (rewind c) $ \_ -> do
+    edit <- smallButton "document-edit-symbolic" "Edit and send again" (startEdit app)
+    again <- smallButton "view-refresh-symbolic" "Try again (replaces this reply)" (retry app)
+    under <- readIORef (userRow app)
+    forM_ under $ \box -> #packStart box edit False False 0
+    place <- readIORef (replyRow app) >>= \found -> case found of
+      Just box -> pure box
+      Nothing -> do  -- it failed or was stopped before any reply
+        box <- hbox 0
+        #packStart (column app) box False False 0
+        #show box
+        modifyIORef (offered app) (#destroy box :)
+        pure box
+    #packStart place again False False 0
+    #show edit
+    #show again
+    modifyIORef (offered app) ([#destroy edit, #destroy again] ++)
 
--- | Put formatted Markdown into a reply.
-fill :: Gtk.Box -> Text -> IO ()
-fill body t = do
-  renderMarkdown t >>= mapM_ (\w -> #packStart body w False False 0)
-  #showAll body
+withdrawActions :: App -> IO ()
+withdrawActions app = do
+  readIORef (offered app) >>= sequence_
+  writeIORef (offered app) []
 
--- | Streamed text goes into the last reply, or starts one. It is shown as typed
--- until the reply ends, then formatted.
-addText :: App -> Text -> Text -> IO ()
-addText app model piece = readIORef (live app) >>= \l -> case l of
-  Just (_, shown, source) -> do
-    modifyIORef source (<> T.filter (/= '\0') piece)
-    s <- readIORef source
-    #setText shown s
-    modifyIORef (pending app) $ \es -> case es of
-      (Reply m _ : rest) -> Reply m s : rest
-      _ -> es
+-- | Replace your last message and everything after it with a fresh attempt.
+retry :: App -> IO ()
+retry app = do
+  cancelEdit app
+  c <- readIORef (current app)
+  running <- readIORef (worker app)
+  chosen <- selected app
+  case (running, chosen, rewind c) of
+    (Nothing, Just (port, model), Just (before, text)) -> do
+      writeIORef (current app) before
+      render app
+      sendMessage app port model before text
+    (Nothing, Nothing, _) -> #setText (status app) "No model is available yet."
+    _ -> pure ()
+
+composed :: App -> IO Text
+composed app = do
+  buffer <- #getBuffer (input app)
+  (from, to) <- #getBounds buffer
+  #getText buffer from to False
+
+setComposed :: App -> Text -> IO ()
+setComposed app t = #getBuffer (input app) >>= \buffer -> #setText buffer t (-1)
+
+startEdit :: App -> IO ()
+startEdit app = do
+  c <- readIORef (current app)
+  running <- readIORef (worker app)
+  forM_ (rewind c) $ \(_, text) -> when (running == Nothing) $ do
+    already <- readIORef (editing app)
+    when (already == Nothing) $ composed app >>= writeIORef (editing app) . Just
+    setComposed app text
+    #setText (status app) "Editing your last message. Enter sends it and replaces what followed; Esc cancels."
+    #grabFocus (input app)
+
+-- | Put back whatever was in the message box.
+cancelEdit :: App -> IO ()
+cancelEdit app = readIORef (editing app) >>= mapM_ (\draft -> do
+  writeIORef (editing app) Nothing
+  setComposed app draft
+  #setText (status app) "")
+
+-- | The reply being streamed, starting one if needed.
+liveReply :: App -> Text -> IO Live
+liveReply app model = readIORef (live app) >>= \l -> case l of
+  Just current' -> pure current'
   Nothing -> do
-    modifyIORef (pending app) (Reply model piece :)
-    source <- newIORef (T.filter (/= '\0') piece)
-    body <- addReply app model source
-    shown <- label piece
+    modifyIORef (pending app) (Reply model "" "" :)
+    source <- newIORef ""
+    view <- View.addReply (column app) model source
+    writeIORef (replyRow app) (Just (replyButtons view))
+    shown <- label ""
     set shown [#selectable := True]
-    #packStart body shown False False 0
-    #showAll (column app)
-    writeIORef (live app) (Just (body, shown, source))
+    #packStart (replyBody view) shown False False 0
+    #show shown
+    made <- Live view shown source <$> newIORef "" <*> newIORef ""
+    writeIORef (live app) (Just made)
+    pure made
+
+addText, addThought :: App -> Text -> Text -> IO ()
+addText app model piece = do
+  l <- liveReply app model
+  modifyIORef (liveRaw l) (<> T.filter (/= '\0') piece)
+  update app l
+addThought app model piece = do
+  l <- liveReply app model
+  modifyIORef (liveReasoning l) (<> T.filter (/= '\0') piece)
+  update app l
+
+-- | Streamed text is shown as typed until the reply ends, then formatted.
+update :: App -> Live -> IO ()
+update app l = do
+  (inline, answer) <- splitThink <$> readIORef (liveRaw l)
+  thought <- (<> inline) <$> readIORef (liveReasoning l)
+  writeIORef (liveSource l) answer
+  View.showThought (liveView l) (not (T.null answer)) thought
+  #setText (liveShown l) answer
+  unless (T.null answer) $ #show (replyCopy (liveView l))
+  modifyIORef (pending app) $ \es -> case es of
+    (Reply m _ _ : rest) -> Reply m thought answer : rest
+    _ -> es
 
 -- | The reply being streamed is complete: format it.
 sealReply :: App -> IO ()
 sealReply app = do
-  readIORef (live app) >>= mapM_ (\(body, shown, source) -> do
-    readIORef source >>= fill body
-    #destroy shown)  -- after adding, so the view doesn't jump
+  readIORef (live app) >>= mapM_ (\l -> do
+    let view = liveView l
+    (inline, _) <- splitThink <$> readIORef (liveRaw l)
+    thought <- (<> inline) <$> readIORef (liveReasoning l)
+    View.showThought view True thought
+    answer <- readIORef (liveSource l)
+    unless (T.null answer) $ View.fill (replyBody view) answer
+    #destroy (liveShown l))  -- after adding, so the view doesn't jump
   writeIORef (live app) Nothing
 
 addNote :: App -> Text -> IO ()
@@ -492,48 +654,72 @@ busy app yes = do
   set (newButton app) [#sensitive := not yes]
   set (picker app) [#sensitive := not yes]
   image <- new Gtk.Image [#iconName := if yes then "media-playback-stop-symbolic" else "go-up-symbolic"]
-  set (send app) [#image := image, #tooltipText := if yes then "Stop" else "Send (Enter)"]
+  set (send app) [#image := image, #tooltipText := if yes then "Stop (Esc)" else "Send (Enter)"]
 
 submit :: App -> IO ()
 submit app = do
-  buffer <- #getBuffer (input app)
-  (from, to) <- #getBounds buffer
-  text <- T.strip <$> #getText buffer from to False
+  text <- T.strip <$> composed app
   chosen <- selected app
   forM_ chosen $ \(port, model) -> unless (T.null text) $ do
-    #setText buffer "" (-1)
-    writeIORef (stick app) True
-    writeIORef (live app) Nothing
-    old <- readIORef (current app)
-    now <- getCurrentTime
-    let title = if T.null (chatTitle old) then T.take 60 (T.unwords (T.words text)) else chatTitle old
-    when (null (chatLog old)) $ do
-      forM_ [welcomeTop app, welcomeBottom app] $ \w -> set w [#visible := False]
-      set (scroller app) [#visible := True]
-    addEntry app (User text)
-    -- save the question straight away, so it survives closing the window
-    commit app old { chatTitle = title, chatTime = now, chatLog = chatLog old ++ [User text] }
+    edit <- readIORef (editing app)
+    c <- readIORef (current app)
+    case (edit, rewind c) of
+      (Just draft, Just (before, previous)) -> do
+        writeIORef (editing app) Nothing
+        setComposed app draft
+        -- a title taken from the old message follows the new one
+        let before' = if null (chatLog before) && chatTitle before == titleFrom previous
+                        then before { chatTitle = "" } else before
+        writeIORef (current app) before'
+        render app
+        sendMessage app port model before' text
+      _ -> do
+        setComposed app ""
+        sendMessage app port model c text
+
+titleFrom :: Text -> Text
+titleFrom = T.take 60 . T.unwords . T.words
+
+-- | Send one message as the next in this chat.
+sendMessage :: App -> Int -> Text -> Chat -> Text -> IO ()
+sendMessage app port model old text = do
+  #setText (status app) ""
+  saveSetting "model" model
+  withdrawActions app
+  writeIORef (stick app) True
+  writeIORef (live app) Nothing
+  now <- getCurrentTime
+  let title = if T.null (chatTitle old) then titleFrom text else chatTitle old
+      entry = User text (Just (length (chatHistory old)))
+  when (null (chatLog old)) $ do
+    forM_ [welcomeTop app, welcomeBottom app] $ \w -> set w [#visible := False]
+    set (scroller app) [#visible := True]
+  addEntry app entry
+  -- save the question straight away, so it survives closing the window
+  commit app old { chatTitle = title, chatTime = now, chatLog = chatLog old ++ [entry] }
+  refreshList app
+  busy app True
+  let hooks = Hooks
+        { onStatus = ui . #setText (status app)
+        , onText = ui . addText app model
+        , onThought = ui . addThought app model
+        , onNote = ui . addNote app
+        , askUser = askPermission (window app)
+        }
+  t <- forkFinally (runTurn (local app) (web app) hooks port model (chatHistory old) text) $ \result -> ui $ do
+    case result of
+      Right (Just history) -> modifyIORef (current app) (\c -> c { chatHistory = history })
+      Right Nothing -> pure ()
+      Left e | Just ThreadKilled <- fromException e ->
+                 addNote app "Stopped. The model won't remember this exchange."
+             | otherwise ->
+                 addNote app ("Error: " <> T.take 500 (T.pack (displayException e)))
+    sealReply app
+    finish app
+    readIORef (current app) >>= commit app  -- history may have changed
+    writeIORef (worker app) Nothing
+    #setText (status app) ""
+    busy app False
+    offerActions app
     refreshList app
-    busy app True
-    let hooks = Hooks
-          { onStatus = ui . #setText (status app)
-          , onText = ui . addText app model
-          , onNote = ui . addNote app
-          , askUser = askPermission (window app)
-          }
-    t <- forkFinally (runTurn (local app) (web app) hooks port model (chatHistory old) text) $ \result -> ui $ do
-      case result of
-        Right (Just history) -> modifyIORef (current app) (\c -> c { chatHistory = history })
-        Right Nothing -> pure ()
-        Left e | Just ThreadKilled <- fromException e ->
-                   addNote app "Stopped. The model won't remember this exchange."
-               | otherwise ->
-                   addNote app ("Error: " <> T.take 500 (T.pack (displayException e)))
-      sealReply app
-      finish app
-      readIORef (current app) >>= commit app  -- history may have changed
-      writeIORef (worker app) Nothing
-      #setText (status app) ""
-      busy app False
-      refreshList app
-    writeIORef (worker app) (Just t)
+  writeIORef (worker app) (Just t)

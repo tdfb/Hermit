@@ -61,7 +61,7 @@ listModels mgr port = handle (\(_ :: HttpException) -> pure []) $ do
 
 data ToolCall = ToolCall { callId, callName, callArgs :: Text }
 data Reply = Reply { replyText :: Text, replyCalls :: [ToolCall] }
-data Event = Thinking | Chunk Text
+data Event = Thinking Text | Chunk Text
 
 -- One streamed piece of a reply.
 data Delta = Delta { dText, dThought :: Text, dCalls :: [(Int, ToolCall)] }
@@ -134,7 +134,7 @@ streamChat mgr port body emit = do
                 | otherwise -> case parseMaybe parseDelta v of
                     Nothing -> step more ts cs
                     Just d -> do
-                      when (not (T.null (dThought d))) (emit Thinking)
+                      when (not (T.null (dThought d))) (emit (Thinking (dThought d)))
                       when (not (T.null (dText d))) (emit (Chunk (dText d)))
                       step more (dText d : ts) (foldl merge cs (dCalls d))
       step complete texts calls

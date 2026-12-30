@@ -1,0 +1,129 @@
+{-# LANGUAGE OverloadedStrings, OverloadedLabels, ScopedTypeVariables, MultiWayIf #-}
+{-# OPTIONS_GHC -Wno-simplifiable-class-constraints #-}
+
+-- | Dropping a text file onto the message box puts its contents into the
+-- message, so you see exactly what will be sent. Only files on this computer
+-- are read.
+module Attach (acceptFileDrops) where
+
+import Control.Exception
+import Control.Monad
+import qualified Data.ByteString as B
+import Data.GI.Base
+import Data.IORef
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Text.Encoding (decodeUtf8')
+import qualified GI.Gdk as Gdk
+import qualified GI.GObject as GObject
+import qualified GI.Gtk as Gtk
+import Network.URI (URI (..), URIAuth (..), parseURI, unEscapeString)
+import System.FilePath
+import System.IO
+import System.Posix.Files (getFileStatus, isRegularFile)
+
+import Widgets (ui)
+
+-- | Roughly 25,000 tokens, which is already a lot for a local model.
+maxFileBytes :: Int
+maxFileBytes = 100 * 1024
+
+maxFiles :: Int
+maxFiles = 5
+
+-- | Files dropped on the message box, or anywhere on 'zone' around it, are
+-- added to the message. 'say' shows a short message to the user.
+acceptFileDrops :: Gtk.TextView -> Gtk.Box -> (Text -> IO ()) -> IO ()
+acceptFileDrops view zone say = do
+  -- The text box already takes drops; the area around it has to be told to.
+  Gtk.widgetDragDestSet zone [Gtk.DestDefaultsMotion] Nothing [Gdk.DragActionCopy]
+  #dragDestAddUriTargets zone
+  #dragDestAddUriTargets view
+  receive view view say
+  receive zone view say
+
+receive :: Gtk.IsWidget w => w -> Gtk.TextView -> (Text -> IO ()) -> IO ()
+receive target view say = do
+  widget <- Gtk.toWidget target
+  -- Set while we are waiting for the list of files we asked for.
+  wanted <- newIORef False
+
+  _ <- on widget #dragDrop $ \context _ _ time -> do
+    offered <- Gdk.dragContextListTargets context
+    names <- mapM Gdk.atomName offered
+    case [ a | (a, "text/uri-list") <- zip offered names ] of
+      (uriList : _) -> do
+        writeIORef wanted True
+        #dragGetData widget context uriList time
+        pure True
+      [] -> pure False  -- ordinary text: let the text box handle it
+
+  _ <- on widget #dragDataReceived $ \context _ _ selection _ time -> do
+    ours <- readIORef wanted
+    when ours $ do
+      writeIORef wanted False
+      -- keep the text box from also inserting the file's address
+      GObject.signalStopEmissionByName widget "drag-data-received"
+      uris <- Gtk.selectionDataGetUris selection
+      take' view say uris
+      Gtk.dragFinish context True False time
+  pure ()
+
+take' :: Gtk.TextView -> (Text -> IO ()) -> [Text] -> IO ()
+take' view say uris = do
+  say ""  -- clear what the last drop complained about
+  buffer <- #getBuffer view
+  let append :: Text -> IO ()
+      append piece = do
+        (start, end) <- #getBounds buffer
+        before <- #getText buffer start end False
+        let gap | T.null before = ""
+                | "\n\n" `T.isSuffixOf` before = ""
+                | "\n" `T.isSuffixOf` before = "\n"
+                | otherwise = "\n\n"
+        #insert buffer end (gap <> piece) (-1)
+        (_, new') <- #getBounds buffer
+        #placeCursor buffer new'
+        mark <- #getInsert buffer
+        -- after the box has grown to fit, show the end of what was added
+        ui $ #scrollToMark view mark 0 True 0 1
+  case mapM localPath uris of
+    -- a link dragged from a browser is just text
+    Nothing -> append (T.intercalate "\n" uris)
+    Just paths -> do
+      when (length paths > maxFiles) $
+        say ("Only the first " <> T.pack (show maxFiles) <> " files were added.")
+      forM_ (take maxFiles paths) $ \path -> readText path >>= \result -> case result of
+        Left why -> say (T.pack (takeFileName path) <> " " <> why)
+        Right contents -> append (fenced path contents)
+  #grabFocus view
+
+localPath :: Text -> Maybe FilePath
+localPath uri = do
+  u <- parseURI (T.unpack (T.strip uri))
+  guard (uriScheme u == "file:")
+  guard (maybe True ((`elem` ["", "localhost"]) . uriRegName) (uriAuthority u))
+  pure (unEscapeString (uriPath u))
+
+-- | 'Left' says why the file was refused.
+readText :: FilePath -> IO (Either Text Text)
+readText path = handle (\(_ :: IOException) -> pure (Left "couldn't be read.")) $ do
+  status <- getFileStatus path
+  if not (isRegularFile status) then pure (Left "isn't a file.") else do
+    bytes <- withBinaryFile path ReadMode (\h -> B.hGet h (maxFileBytes + 1))
+    pure $ if
+      | B.length bytes > maxFileBytes ->
+          Left ("is larger than " <> T.pack (show (maxFileBytes `div` 1024)) <> " KB.")
+      | B.elem 0 bytes -> Left "isn't a text file."
+      | otherwise -> either (const (Left "isn't a UTF-8 text file.")) Right (decodeUtf8' bytes)
+
+-- | A Markdown code block that the contents can't break out of.
+fenced :: FilePath -> Text -> Text
+fenced path contents =
+  "File: " <> T.pack (takeFileName path) <> "\n"
+  <> fence <> T.pack (drop 1 (takeExtension path)) <> "\n"
+  <> contents <> (if "\n" `T.isSuffixOf` contents then "" else "\n")
+  <> fence <> "\n"
+  where
+    longest = maximum (0 : [ T.length g | g <- T.groupBy (\a b -> a == '`' && b == '`') contents, "`" `T.isPrefixOf` g ])
+    fence = T.replicate (max 3 (longest + 1)) "`"
