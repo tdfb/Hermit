@@ -15,6 +15,8 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        with open(sys.argv[1], 'a', encoding='utf-8') as log:
+            log.write('GET ' + self.path + '\n')
         models = {'data': [{'id': 'test-model:latest'}]}
         self.reply('application/json', json.dumps(models).encode() if self.path == '/v1/models' else b'')
 

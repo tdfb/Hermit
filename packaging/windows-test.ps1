@@ -12,7 +12,26 @@ $standin = Start-Process python -ArgumentList 'packaging/windows-standin.py', $l
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 Remove-Item Env:XDG_DATA_DIRS, Env:PKG_CONFIG_PATH -ErrorAction SilentlyContinue
 
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
+public struct RECT { public int Left, Top, Right, Bottom; }
+'@
+
 function Fail($why) { Write-Host "::error::$why"; throw $why }
+
+# What can be seen of the app, for the build log
+function Describe($app, $moment) {
+    $app.Refresh()
+    $rect = New-Object Win.Api+RECT
+    $null = [Win.Api]::GetWindowRect($app.MainWindowHandle, [ref]$rect)
+    $front = [Win.Api]::GetForegroundWindow()
+    Write-Host "[$moment] title='$($app.MainWindowTitle)' size=$($rect.Right - $rect.Left)x$($rect.Bottom - $rect.Top) in-front=$($front -eq $app.MainWindowHandle)"
+    Write-Host "[$moment] files: $((Get-ChildItem $data -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ')"
+    Write-Host "[$moment] stand-in saw: $((Get-Content $log -ErrorAction SilentlyContinue | ForEach-Object { $_.Substring(0, [Math]::Min(80, $_.Length)) }) -join ' | ')"
+    Get-Content "$shots/stderr.txt" -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { Write-Host "[$moment] stderr: $_" }
+}
 
 function Shot($name) {
     $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -24,14 +43,17 @@ function Shot($name) {
 }
 
 function Send-Message($text, $name) {
-    $app = Start-Process $exe -PassThru
-    Start-Sleep 15
+    $app = Start-Process $exe -PassThru -RedirectStandardError "$shots/stderr.txt"
+    Start-Sleep 20
     if ($app.HasExited) { Fail "Hermit exited at start with code $($app.ExitCode)" }
     $shell = New-Object -ComObject WScript.Shell
     $null = $shell.AppActivate($app.Id)
+    $null = [Win.Api]::SetForegroundWindow($app.MainWindowHandle)
     Start-Sleep 2
+    Describe $app "$name, before typing"
     [System.Windows.Forms.SendKeys]::SendWait("$text{ENTER}")
-    Start-Sleep 5
+    Start-Sleep 8
+    Describe $app "$name, after typing"
     Shot $name
     $others = Get-NetTCPConnection -OwningProcess $app.Id -ErrorAction SilentlyContinue |
         Where-Object { $_.RemoteAddress -notin '127.0.0.1', '0.0.0.0', '::1', '::' }
