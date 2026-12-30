@@ -152,7 +152,7 @@ used last.
   use the same space.
 - A reasoning model's thinking is folded under **Thought**.
 - The small ring beside the send button fills as the chat fills the model's
-  context. Hover over it for the figure. It turns a warning colour at 80% and
+  context. Click it for the figure. It turns a warning colour at 80% and
   another when the chat no longer fits. It works once the model has answered at
   least once since Hermit started, and needs a server that reports its context
   length (Ollama, LM Studio or llama-server). The count is an estimate.
