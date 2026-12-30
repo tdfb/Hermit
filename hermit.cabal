@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name:          hermit
-version:       0.1.0
+version:       0.2.0
 license:       GPL-3.0-only
 license-file:  LICENSE
 build-type:    Simple
@@ -12,7 +12,7 @@ executable hermit
   main-is:          Main.hs
   hs-source-dirs:   src
   other-modules:
-    Agent Attach Context Export Folder Keyring Markdown Net Settings Sizing Store
+    Agent Attach Context Export Folder Gauge Keyring Palette Markdown Net Settings Sizing Store
     Theme Think Transcript Vault Widgets
   default-language: GHC2021
   c-sources:        src/keyring_win.c
@@ -21,7 +21,8 @@ executable hermit
   build-depends:
       base, aeson, bytestring, cmark-gfm, cryptonite, directory, filepath
     , gi-gdk, gi-glib, gi-gobject, gi-gtk, gi-pango, haskell-gi-base
-    , http-client, http-client-tls, http-types, memory, network-uri, text, time
+    , gi-cairo-connector, gi-cairo-render, http-client, http-client-tls, http-types
+    , memory, network-uri, text, time
 
 test-suite folder
   type:             exitcode-stdio-1.0
@@ -31,3 +32,12 @@ test-suite folder
   default-language: GHC2021
   ghc-options:      -Wall
   build-depends:    base, aeson, bytestring, directory, filepath, process, text
+
+test-suite theme
+  type:             exitcode-stdio-1.0
+  main-is:          ThemeTest.hs
+  hs-source-dirs:   test src
+  other-modules:    Palette
+  default-language: GHC2021
+  ghc-options:      -Wall
+  build-depends:    base, aeson, bytestring, text

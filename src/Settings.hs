@@ -2,7 +2,7 @@
 
 -- | Small preferences in ~/.config/hermit (%APPDATA%\hermit on Windows), one
 -- UTF-8 file each. They are not encrypted, so nothing from a chat belongs here.
-module Settings (loadSetting, saveSetting) where
+module Settings (configDir, loadSetting, saveSetting) where
 
 import Control.Exception (IOException, handle)
 import qualified Data.ByteString as B

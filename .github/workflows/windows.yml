@@ -64,7 +64,7 @@ jobs:
       - name: Build Hermit
         run: cabal build
 
-      - name: Check the folder boundary
+      - name: Check the folder boundary and theme files
         run: cabal test --test-show-details=direct
 
       - name: Package

@@ -11,7 +11,7 @@ import Data.GI.Base
 import Data.IORef
 import Data.Int (Int32)
 import Data.List (elemIndex, sortOn, stripPrefix)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -29,6 +29,7 @@ import Attach
 import Context
 import Export
 import Folder (checkFolder, forgetFolder)
+import Gauge
 import Net (contextLength, listModels, modelFolder, newLocal, newWeb)
 import Settings
 import Sizing
@@ -80,7 +81,7 @@ data App = App
   , picking :: IORef Bool             -- the program, not you, is changing the model
   , contexts :: IORef [((Int, Text), Int)]  -- context length each model last ran with
   , measured :: IORef (Text, Int)     -- chat id and its size by the server's count
-  , warned :: IORef Text              -- the context warning now shown
+  , gauge :: Maybe Double -> Text -> IO ()  -- how full the context is
   , vault :: Key                     -- encrypts the saved chats
   , worker :: IORef (Maybe ThreadId)
   , local, web :: Manager
@@ -110,22 +111,22 @@ main = do
   _ <- Gtk.init Nothing
   -- Otherwise a message's whole text gets selected when it takes focus.
   Gtk.settingsGetDefault >>= mapM_ (\s -> set s [#gtkLabelSelectOnFocus := False])
-  apply <- newThemer
-  loadTheme >>= apply
+  themer <- newThemer
+  loadTheme >>= applyTheme themer
   openKey >>= \result -> case result of
     Left problem -> alert problem
     Right key -> do
       old <- hasPassphraseVault
-      if not old then start ports apply key else
+      if not old then start ports themer key else
         askOldPassphrase >>= mapM_ (\previous -> do
           rekey previous key
           removePassphraseVault
-          start ports apply key)
+          start ports themer key)
 
-start :: [Int] -> (Text -> IO ()) -> Key -> IO ()
-start ports apply key = do
+start :: [Int] -> Themer -> Key -> IO ()
+start ports themer key = do
   (saved, unreadable) <- loadChats key
-  app <- build apply key saved
+  app <- build themer key saved
   when (unreadable > 0) $
     #setText (status app) (T.pack (show unreadable) <> " saved chat(s) couldn't be opened; their files were left alone.")
   refreshList app
@@ -142,8 +143,8 @@ hbox, vbox :: Int32 -> IO Gtk.Box
 hbox n = new Gtk.Box [#orientation := Gtk.OrientationHorizontal, #spacing := n]
 vbox n = new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := n]
 
-build :: (Text -> IO ()) -> Key -> [Chat] -> IO App
-build apply key savedChats = do
+build :: Themer -> Key -> [Chat] -> IO App
+build themer key savedChats = do
   win <- new Gtk.Window [#title := "Hermit"]
   rememberSize win
   whole <- hbox 0
@@ -219,6 +220,8 @@ build apply key savedChats = do
   go <- iconButton "go-up-symbolic" "Send (Enter)"
   set go [#name := "send"]
   #packEnd actions go False False 0
+  (ring, showLevel) <- newGauge
+  #packEnd actions ring False False 0
   give <- iconButton "folder-open-symbolic" "Give this chat a folder to read"
   #packStart actions give False False 0
   tag <- hbox 6
@@ -286,19 +289,12 @@ build apply key savedChats = do
            <*> newIORef [] <*> newIORef Nothing
            <*> newIORef Nothing <*> newIORef Nothing <*> newIORef [] <*> newIORef Nothing
            <*> newIORef False
-           <*> newIORef [] <*> newIORef ("", 0) <*> newIORef ""
+           <*> newIORef [] <*> newIORef ("", 0) <*> pure showLevel
            <*> pure key <*> newIORef Nothing
            <*> newLocal <*> newWeb <*> newTextSizer <*> pure stored
            <*> pure tag <*> pure tagName <*> pure give <*> pure remove
 
-  -- theme picker
-  saved <- loadTheme
-  forM_ themeNames (#appendText themeBox)
-  let chosen = fromMaybe 0 (elemIndex saved themeNames)
-  #setActive themeBox (fromIntegral chosen)
-  apply (themeNames !! chosen)
-  _ <- on themeBox #changed $
-         #getActiveText themeBox >>= mapM_ (\name -> apply name >> saveTheme name)
+  themePicker themer themeBox win (#setText info)
 
   -- events
   _ <- on win #destroy $ finish app >> Gtk.mainQuit
@@ -319,7 +315,9 @@ build apply key savedChats = do
          byProgram <- readIORef (picking app)
          unless byProgram $ selected app >>= mapM_ (saveSetting "model" . snd)
   buffer <- #getBuffer text
-  _ <- on buffer #changed $ #getCharCount buffer >>= \n -> set hint [#visible := n == 0]
+  _ <- on buffer #changed $ do
+         #getCharCount buffer >>= \n -> set hint [#visible := n == 0]
+         checkContext app
   _ <- on go #clicked $ readIORef (worker app) >>= \running -> case running of
          Just _ -> stop app
          Nothing -> submit app
@@ -472,6 +470,41 @@ setFolder app new' = do
     showChip app
     ui $ checkContext app
     #grabFocus (input app)
+
+-- | Fill the theme list, apply the saved one, and let a file be added.
+themePicker :: Themer -> Gtk.ComboBoxText -> Gtk.Window -> (Text -> IO ()) -> IO ()
+themePicker themer box win say = do
+  shown <- loadTheme >>= newIORef
+  let addItem = "Add custom\8230"
+      fill wanted = do
+        names <- themeNames themer
+        let index = fromMaybe 0 (elemIndex wanted names)
+        #removeAll box
+        forM_ (names ++ [addItem]) (#appendText box)
+        #setActive box (fromIntegral index)
+      pick = do
+        dialog <- Gtk.fileChooserNativeNew (Just "Add a theme from a JSON file")
+          (Just win) Gtk.FileChooserActionOpen (Just "Add") (Just "Cancel")
+        filter' <- new Gtk.FileFilter []
+        #setName filter' (Just "Theme files (JSON)")
+        forM_ ["*.json", "*.jsonc"] (#addPattern filter')
+        #addFilter dialog filter'
+        answer <- Gtk.nativeDialogRun dialog
+        chosen <- if answer == fromIntegral (fromEnum Gtk.ResponseTypeAccept)
+                    then Gtk.fileChooserGetFilename dialog else pure Nothing
+        Gtk.nativeDialogDestroy dialog
+        previous <- readIORef shown
+        case chosen of
+          Nothing -> fill previous
+          Just path -> addTheme themer path >>= \result -> case result of
+            Left problem -> say ("That theme wasn't added: " <> problem <> ".") >> fill previous
+            Right name -> say "" >> fill name
+  _ <- on box #changed $ #getActiveText box >>= mapM_ (\name ->
+         if name == addItem then pick else do
+           writeIORef shown name
+           applyTheme themer name
+           saveTheme name)
+  readIORef shown >>= fill
 
 ---------------------------------------------------------------- sidebar
 
@@ -786,39 +819,33 @@ submit app = do
     case (edit, rewind c) of
       (Just draft, Just (before, previous)) -> do
         writeIORef (editing app) Nothing
-        setComposed app draft
         -- a title taken from the old message follows the new one
         let before' = if null (chatLog before) && chatTitle before == titleFrom previous
                         then before { chatTitle = "" } else before
         writeIORef (current app) before'
         render app
         sendMessage app port model before' text
+        setComposed app draft
       _ -> do
-        setComposed app ""
         sendMessage app port model c text
+        setComposed app ""
 
--- | Say so if the chat, with what is in the message box, is near the limit of
--- the model's context. Only lengths seen after a reply here are used, since
--- another program may have loaded the model differently.
+-- | Fill the ring by how much of the model's context the chat takes, with what
+-- is in the message box. Only lengths seen after a reply here are used, since
+-- another program may have loaded the model differently. While a reply is
+-- coming the ring stays as it was, since the chat is not yet updated.
 checkContext :: App -> IO ()
-checkContext app = do
-  running <- readIORef (worker app)
+checkContext app = readIORef (worker app) >>= \running -> when (isNothing running) $ do
   chosen <- selected app
   known <- readIORef (contexts app)
   c <- readIORef (current app)
   (ident, counted) <- readIORef (measured app)
   draft <- composed app
-  before <- readIORef (warned app)
-  shown <- #getText (status app)
   let used = max (estimate (chatHistory c)) (if ident == chatId c then counted else 0)
              + textTokens draft
-      found = chosen >>= (`lookup` known) >>= (`warning` used)
-  when (running == Nothing) $ case found of
-    Just w | T.null shown || shown == before -> do
-      writeIORef (warned app) w
-      #setText (status app) w
-    Nothing | shown == before && not (T.null before) -> #setText (status app) ""
-    _ -> pure ()
+  case chosen >>= (`lookup` known) of
+    Just size -> gauge app (Just (fromIntegral used / fromIntegral size)) (describe size used)
+    Nothing -> gauge app Nothing "Context use shows here after a reply, if the server reports its context length."
 
 -- | After a reply, ask what context length the model is running with.
 measureContext :: App -> Int -> Text -> IO ()
