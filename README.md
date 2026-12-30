@@ -1,3 +1,5 @@
+#Vibecode warning
+
 # Hermit
 
 A small GTK chat window for models running on your own computer, written in
