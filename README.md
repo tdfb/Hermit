@@ -85,6 +85,8 @@ used last.
 | Ctrl and + or − | larger or smaller text (Ctrl+0 for normal) |
 | Esc | stop a reply, or cancel an edit |
 
+- Text between ``` lines in your own messages, such as a dropped file, is shown
+  as a code block with a copy button. The rest stays exactly as you typed it.
 - The pencil under your last message lets you change it and send it again. The
   arrow beside Copy asks for a new reply. **Both replace the old reply**, so
   copy it first if you want to keep it.

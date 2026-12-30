@@ -25,19 +25,23 @@ smallButton icon tip act = do
 row :: Gtk.Align -> IO Gtk.Box
 row align = new Gtk.Box [#orientation := Gtk.OrientationHorizontal, #spacing := 2, #halign := align]
 
--- | Your message. Long ones, such as a dropped file, are folded. Returns the
--- row underneath, for buttons.
+-- | Your message: what you typed, with code blocks drawn as such. Long ones,
+-- such as a dropped file, are folded. Returns the row underneath, for buttons.
 addUser :: Gtk.Box -> Text -> IO Gtk.Box
 addUser column text = do
   box <- new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := 2]
   let ls = T.lines text
       long = length ls > 15 || T.length text > 1500
       folded = T.take 300 (T.unlines (take 5 ls)) <> "…"
-  l <- label (if long then folded else text)
-  set l [#selectable := True, #halign := Gtk.AlignEnd, #marginStart := 80]
-  styled "bubble" l
+  holder <- new Gtk.Box [#orientation := Gtk.OrientationVertical]
+  #packStart box holder False False 0
+  let draw shown = do
+        #getChildren holder >>= mapM_ #destroy
+        bubble <- userBubble (T.filter (/= '\0') shown)
+        #packStart holder bubble False False 0
+        #showAll holder
+  draw (if long then folded else text)
   buttons <- row Gtk.AlignEnd
-  #packStart box l False False 0
   when long $ do
     let more = "Show all " <> T.pack (show (length ls)) <> " lines"
     open <- newIORef False
@@ -46,13 +50,32 @@ addUser column text = do
     _ <- on toggle #clicked $ do
       now <- not <$> readIORef open
       writeIORef open now
-      #setText l (if now then T.filter (/= '\0') text else folded)
+      draw (if now then text else folded)
       set toggle [#label := if now then "Show less" else more]
     #packStart box toggle False False 0
   #packStart box buttons False False 0
   #packStart column box False False 0
   #showAll box
   pure buttons
+
+userBubble :: Text -> IO Gtk.Widget
+userBubble text = case fences text of
+  parts | any isCode parts -> do
+    -- a full-width bubble, so the code has room
+    bubble <- new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := 8, #marginStart := 80]
+    styled "bubble" bubble
+    forM_ parts $ \part -> do
+      w <- case part of
+        Left prose -> label prose >>= \l -> set l [#selectable := True] >> Gtk.toWidget l
+        Right (language, source) -> codeBlock language source
+      #packStart bubble w False False 0
+    Gtk.toWidget bubble
+  _ -> do
+    l <- label text
+    set l [#selectable := True, #halign := Gtk.AlignEnd, #marginStart := 80]
+    styled "bubble" l
+    Gtk.toWidget l
+  where isCode = either (const False) (const True)
 
 addNote :: Gtk.Box -> Text -> IO ()
 addNote column s = do
