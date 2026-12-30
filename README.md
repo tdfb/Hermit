@@ -96,6 +96,10 @@ Windows server, and has not been tried on a desktop PC.
 GitHub). Unzip it anywhere and run `hermit.exe`. The program is not signed, so
 Windows may warn you the first time.
 
+**Under Wine**, Hermit switches to the fontconfig text renderer by itself,
+because text comes out garbled otherwise. Set `PANGOCAIRO_BACKEND` to choose
+the renderer yourself.
+
 What differs from Linux:
 
 - The chat key is kept in Windows Credential Manager, as
