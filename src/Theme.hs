@@ -87,6 +87,8 @@ layout =
   , rule ".codetext" ["font-family: monospace"]
   , rule ".code scrolledwindow" ["border: none"]
   , rule ".quote" ["border-left: 3px solid @hm_border", "padding-left: 10px", "color: @hm_muted"]
+  , rule "popover.replyto" ["background-color: @hm_raised", "border: 1px solid @hm_border", "border-radius: 10px", "padding: 2px"]
+  , rule "popover.replyto button, popover.replyto label" ["color: @hm_fg", "text-shadow: none"]
   , rule "label selection, textview text selection, entry selection"
       ["background-color: @hm_accent", "color: @hm_bg"]
   ]

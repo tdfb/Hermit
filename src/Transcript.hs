@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings, OverloadedLabels, LambdaCase #-}
 {-# OPTIONS_GHC -Wno-simplifiable-class-constraints #-}
 
 -- | The widgets for one message in the conversation.
@@ -11,6 +11,7 @@ import Data.GI.Base
 import Data.IORef
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
 
 import Markdown
@@ -59,15 +60,16 @@ addUser column text = do
   pure buttons
 
 userBubble :: Text -> IO Gtk.Widget
-userBubble text = case fences text of
-  parts | any isCode parts -> do
-    -- a full-width bubble, so the code has room
+userBubble text = case pieces text of
+  parts | any (not . isProse) parts -> do
+    -- a full-width bubble, so code and quotes have room
     bubble <- new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := 8, #marginStart := 80]
     styled "bubble" bubble
     forM_ parts $ \part -> do
       w <- case part of
-        Left prose -> label prose >>= \l -> set l [#selectable := True] >> Gtk.toWidget l
-        Right (language, source) -> codeBlock language source
+        Plain typed -> selectable typed >>= Gtk.toWidget
+        Quote quoted -> selectable quoted >>= \l -> styled "quote" l >> Gtk.toWidget l
+        Fenced language source -> codeBlock language source
       #packStart bubble w False False 0
     Gtk.toWidget bubble
   _ -> do
@@ -75,7 +77,10 @@ userBubble text = case fences text of
     set l [#selectable := True, #halign := Gtk.AlignEnd, #marginStart := 80]
     styled "bubble" l
     Gtk.toWidget l
-  where isCode = either (const False) (const True)
+  where
+    isProse (Plain _) = True
+    isProse _ = False
+    selectable s = label s >>= \l -> set l [#selectable := True] >> pure l
 
 addNote :: Gtk.Box -> Text -> IO ()
 addNote column s = do
@@ -126,8 +131,73 @@ showThought view finished thought = unless (T.null thought) $ do
   #show (thoughts view)
   #show (thinking view)
 
--- | Put formatted Markdown into a reply.
-fill :: Gtk.Box -> Text -> IO ()
-fill body t = do
-  renderMarkdown t >>= mapM_ (\w -> #packStart body w False False 0)
+-- | Put formatted Markdown into a reply. Selecting part of it offers to reply
+-- to that part: @reply@ gets it marked up as a quotation.
+fill :: (Text -> IO ()) -> Gtk.Box -> Text -> IO ()
+fill reply body t = do
+  widgets <- renderMarkdown t
+  forM_ widgets $ \w -> do
+    #packStart body w False False 0
+    labelsIn w >>= mapM_ (offerReply reply)
   #showAll body
+
+labelsIn :: Gtk.Widget -> IO [Gtk.Label]
+labelsIn w = castTo Gtk.Label w >>= \case
+  Just l -> do
+    canSelect <- get l #selectable
+    pure [ l | canSelect ]
+  Nothing -> castTo Gtk.Container w >>= \case
+    Just inside -> #getChildren inside >>= fmap concat . mapM labelsIn
+    Nothing -> pure []
+
+-- | The selected part of a label, as a quotation.
+selection :: Gtk.Label -> IO (Maybe Text)
+selection l = do
+  (found, from, to) <- #getSelectionBounds l
+  shown <- #getText l
+  code <- #getStyleContext l >>= \c -> #hasClass c "codetext"
+  let part = T.dropAround (== '\n') $
+        T.take (fromIntegral (to - from)) (T.drop (fromIntegral from) shown)
+  pure $ if not found || T.null (T.strip part) then Nothing else Just (quotation code part)
+
+-- | A "Reply" button over a fresh selection, and the same in the right-click menu.
+offerReply :: (Text -> IO ()) -> Gtk.Label -> IO ()
+offerReply reply l = do
+  offered <- newIORef Nothing
+  let withdraw = readIORef offered >>= mapM_ (\popover -> do
+        writeIORef offered (Nothing :: Maybe Gtk.Popover)
+        #destroy popover)
+      offer x y = selection l >>= mapM_ (\quote -> do
+        withdraw
+        popover <- new Gtk.Popover [#relativeTo := l, #modal := False]
+        styled "replyto" popover
+        button <- new Gtk.Button [#label := "Reply", #canFocus := False]
+        styled "flat" button
+        _ <- on button #clicked $ do
+          #hide popover  -- destroyed later: this is its own button's signal
+          reply quote
+        #add popover button
+        spot <- Gdk.newZeroRectangle
+        set spot [#x := round x, #y := round y, #width := 1, #height := 1]
+        #setPointingTo popover spot
+        #setPosition popover Gtk.PositionTypeTop
+        writeIORef offered (Just popover)
+        #showAll popover)
+  _ <- on l #buttonPressEvent $ \_ -> withdraw >> pure False
+  _ <- on l #buttonReleaseEvent $ \event -> do
+    which <- get event #button
+    x <- get event #x
+    y <- get event #y
+    -- once the label has settled what is selected
+    when (which == 1) $ ui (offer x y)
+    pure False
+  _ <- on l #focusOutEvent $ \_ -> withdraw >> pure False
+  _ <- on l #populatePopup $ \menu -> selection l >>= mapM_ (\quote -> do
+    item <- new Gtk.MenuItem [#label := "Reply"]
+    _ <- on item #activate (reply quote)
+    divider <- new Gtk.SeparatorMenuItem []
+    #prepend menu divider
+    #prepend menu item
+    #show divider
+    #show item)
+  pure ()

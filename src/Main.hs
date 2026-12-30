@@ -678,7 +678,7 @@ addEntry app entry = case entry of
     view <- View.addReply (column app) m source
     writeIORef (replyRow app) (Just (replyButtons view))
     View.showThought view True thought
-    unless (T.null t) $ View.fill (replyBody view) t >> #show (replyCopy view)
+    unless (T.null t) $ View.fill (replyTo app) (replyBody view) t >> #show (replyCopy view)
   Note t -> View.addNote (column app) t
 
 -- | Put "edit" under your last message and "try again" under its reply.
@@ -732,6 +732,15 @@ composed app = do
 
 setComposed :: App -> Text -> IO ()
 setComposed app t = #getBuffer (input app) >>= \buffer -> #setText buffer t (-1)
+
+-- | Put a quotation at the end of the message box, ready to be answered.
+replyTo :: App -> Text -> IO ()
+replyTo app quote = do
+  draft <- T.stripEnd <$> composed app
+  setComposed app ((if T.null draft then "" else draft <> "\n\n") <> quote <> "\n\n")
+  buffer <- #getBuffer (input app)
+  #getInsert buffer >>= #scrollMarkOnscreen (input app)
+  #grabFocus (input app)
 
 startEdit :: App -> IO ()
 startEdit app = do
@@ -800,7 +809,7 @@ sealReply app = do
     thought <- (<> inline) <$> readIORef (liveReasoning l)
     View.showThought view True thought
     answer <- readIORef (liveSource l)
-    unless (T.null answer) $ View.fill (replyBody view) answer
+    unless (T.null answer) $ View.fill (replyTo app) (replyBody view) answer
     #destroy (liveShown l))  -- after adding, so the view doesn't jump
   writeIORef (live app) Nothing
 
