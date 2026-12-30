@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Hermit
+Comment=Chat with local models, offline unless you say otherwise
+Exec=hermit
+Icon=hermit
+Categories=Utility;
+Terminal=false

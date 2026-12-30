@@ -1,0 +1,19 @@
+# Uses Ubuntu's GHC and Haskell packages: no cabal, stack or Hackage downloads.
+GHC ?= /usr/bin/ghc
+
+build/hermit: $(wildcard src/*.hs)
+	mkdir -p build
+	$(GHC) -O2 -threaded -split-sections -optl-s '-optl-Wl,-rpath,$$ORIGIN/../lib' \
+	  -Wall -isrc -outputdir build -o $@ src/Main.hs
+
+appimage: build/hermit
+	sh packaging/build-appimage.sh
+
+deps:
+	sudo apt install ghc make curl file libghc-gi-gtk-dev libghc-aeson-dev \
+	  libghc-http-client-dev libghc-http-client-tls-dev libghc-network-uri-dev
+
+clean:
+	rm -rf build dist
+
+.PHONY: appimage deps clean
