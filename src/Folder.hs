@@ -9,6 +9,7 @@ module Folder
 
 import Control.Exception
 import Control.Monad
+import Data.Maybe (fromMaybe)
 import Data.Aeson
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
@@ -141,7 +142,9 @@ readPart root name from = resolve root name >>= \found -> case found of
         | otherwise -> either (const (Left "That isn't a UTF-8 text file.")) (Right . part) (decodeUtf8' bytes)
   where
     part text =
-      let ls = T.lines (maybe text id (T.stripPrefix "\xFEFF" text))
+      -- files written on Windows end their lines with CR LF
+      let ls = map (\l -> fromMaybe l (T.stripSuffix "\r" l))
+                 (T.lines (fromMaybe text (T.stripPrefix "\xFEFF" text)))
           first = max 1 from
           rest = drop (first - 1) ls
           sizes = scanl1 (+) (map ((+ 1) . B.length . encodeUtf8) rest)

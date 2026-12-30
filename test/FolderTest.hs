@@ -25,6 +25,7 @@ main = do
   forM_ [top </> "src", top </> ".git", outside] (createDirectoryIfMissing True)
   writeFile (outside </> "secret.txt") "SECRET"
   writeFile (top </> "src" </> "main.py") "INSIDE\n"
+  writeFile (top </> "crlf.txt") "one\r\ntwo\r\n"
   writeFile (top </> ".env") "SECRET"
   writeFile (top </> ".git" </> "config") "SECRET"
   writeFile (top </> "long.txt") (unlines (map show [1 .. 20000 :: Int]))
@@ -49,6 +50,7 @@ main = do
 
   inside <- readPart top "src/main.py" 1
   listing <- listFolder top ""
+  crlf <- readPart top "crlf.txt" 1
   first <- readPart top "long.txt" 1
   rest <- readPart top "long.txt" 19999
   home <- getHomeDirectory
@@ -58,6 +60,7 @@ main = do
       seen = either (const "") T.unpack listing
       checks =
         [ expect "reading a file inside failed" (inside == Right "INSIDE\n")
+        , expect "Windows line endings were kept" (crlf == Right "one\ntwo\n")
         , expect ("wrong listing: " ++ seen)
             (all (`T.isInfixOf` T.pack seen) ["long.txt", "src/"]
              && not (any (`T.isInfixOf` T.pack seen) [".env", ".git", "link", "secret"]))
