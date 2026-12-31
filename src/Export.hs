@@ -40,7 +40,7 @@ toMarkdown :: Chat -> Text
 toMarkdown c = T.intercalate "\n\n" (("# " <> plain (chatTitle c)) : map entry (chatLog c)) <> "\n"
   where
     entry (User t _) = "## You\n\n" <> safe t
-    entry (Reply m _ t) = "## " <> plain m <> "\n\n" <> safe t
+    entry (Reply m _ t) = "## " <> plain (modelTitle m) <> "\n\n" <> safe t
     entry (Note t) = T.intercalate "\n" (map ("> " <>) (T.lines (safe t)))
 
 fileName :: Text -> FilePath

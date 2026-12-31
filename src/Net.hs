@@ -9,6 +9,7 @@
 module Net
   ( newLocal, newWeb
   , listModels, contextLength, modelFolder, streamChat, Event (..), Reply (..), ToolCall (..)
+  , Reasoning (..), reasoningLevels, reasoningFields
   , parseWebUrl, showUrl, urlHost, fetchUrl
   ) where
 
@@ -16,11 +17,12 @@ import Control.Applicative ((<|>))
 import Control.Exception (handle)
 import Control.Monad (when)
 import Data.Aeson
-import Data.Aeson.Types (Parser, parseMaybe)
+import Data.Aeson.Types (Pair, Parser, parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAlpha, toLower)
+import Data.List (elemIndex, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -95,17 +97,11 @@ contextLength mgr port model =
 -- LM Studio doesn't say.
 modelFolder :: Manager -> Int -> Text -> IO (Maybe Text)
 modelFolder mgr port model = do
-  described <- ask "/api/show" (Just (object ["model" .= model])) ollama
+  described <- askServer mgr port "/api/show" (Just (object ["model" .= model])) ollama
   case described of
     Just folder -> pure (Just folder)
-    Nothing -> ask "/props" Nothing llamaServer
+    Nothing -> askServer mgr port "/props" Nothing llamaServer
   where
-    ask :: String -> Maybe Value -> (Value -> Parser Text) -> IO (Maybe Text)
-    ask endpoint send parser = handle (\(_ :: HttpException) -> pure Nothing) $ do
-      req <- localRequest port endpoint
-      let request = maybe req (\v -> req { method = "POST", requestBody = RequestBodyLBS (encode v) }) send
-      res <- timeout 3000000 (httpLbs request mgr)
-      pure (res >>= decode . responseBody >>= parseMaybe parser)
     ollama = withObject "show" $ \o -> do
       about <- o .: "modelfile"
       let stored = [ folder
@@ -126,6 +122,63 @@ modelFolder mgr port model = do
       (start, _) | T.length start > 1 -> Just (T.take (T.length start - 1) file')
       _ -> Nothing
     slash c = if c == '\\' then '/' else c
+
+-- | One question to the model server: a GET, or a POST if there is a body.
+askServer :: Manager -> Int -> String -> Maybe Value -> (Value -> Parser a) -> IO (Maybe a)
+askServer mgr port endpoint send parser = handle (\(_ :: HttpException) -> pure Nothing) $ do
+  req <- localRequest port endpoint
+  let request = maybe req (\v -> req { method = "POST", requestBody = RequestBodyLBS (encode v) }) send
+  res <- timeout 3000000 (httpLbs request mgr)
+  pure (res >>= decode . responseBody >>= parseMaybe parser)
+
+---------------------------------------------------------------- reasoning levels
+
+-- | How a server is told how hard the model should think.
+data Reasoning
+  = ViaTemplate  -- ^ llama-server hands settings to the model's chat template
+  | ViaEffort    -- ^ Ollama takes OpenAI's reasoning_effort
+
+-- | The levels this model offers, hardest first, and the one it starts at.
+-- Nothing if it has none, or the server doesn't say.
+reasoningLevels :: Manager -> Int -> Text -> IO (Maybe (Reasoning, [Text], Text))
+reasoningLevels mgr port model = do
+  listed <- askServer mgr port "/api/show" (Just (object ["model" .= model])) ollama
+  case listed of
+    Just found -> pure (Just found)
+    Nothing -> askServer mgr port "/props" Nothing llamaServer
+  where
+    ollama = withObject "show" $ \o -> do
+      thinking <- o .: "thinking"
+      values <- thinking .: "values"
+      standard <- thinking .:? "default"
+      let names = sortOn rank [ n | Just n <- map level values ]
+          usual = case standard >>= level of
+            Just n | n `elem` names -> n
+            _ | "high" `elem` names -> "high"
+            _ -> T.concat (take 1 names)
+      -- a plain on/off switch is not a choice of levels
+      if all (== "off") names then fail "no levels" else pure (ViaEffort, names, usual)
+    llamaServer = withObject "props" $ \o -> do
+      template <- o .: "chat_template"
+      -- the template lists the levels it accepts; these are Qwen4's
+      if all (`T.isInfixOf` template) ["reasoning_effort", "'xhigh'", "'high'", "'low'", "'off'"]
+        then pure (ViaTemplate, ["xhigh", "high", "low", "off"], "high")
+        else fail "no levels"
+    level (String "none") = Just "off"
+    level (String name) = Just name
+    level (Bool False) = Just "off"
+    level _ = Nothing
+    order = ["max", "xhigh", "high", "medium", "low", "minimal", "off"]
+    rank name = fromMaybe (length order) (elemIndex name order)
+
+-- | What a chat request says to get this level.
+reasoningFields :: Reasoning -> Text -> [Pair]
+reasoningFields ViaTemplate level =
+  -- llama-server assumes thinking is on, which the template refuses with "off"
+  [ "chat_template_kwargs" .= object
+      [ "reasoning_effort" .= level, "enable_thinking" .= (level /= "off") ] ]
+reasoningFields ViaEffort level =
+  [ "reasoning_effort" .= (if level == "off" then "none" else level) ]
 
 data ToolCall = ToolCall { callId, callName, callArgs :: Text }
 data Reply = Reply

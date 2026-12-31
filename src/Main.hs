@@ -35,7 +35,8 @@ import Context
 import Export
 import Folder (checkFolder, forgetFolder)
 import Gauge
-import Net (contextLength, listModels, modelFolder, newLocal, newWeb)
+import Net
+  (Reasoning, contextLength, listModels, modelFolder, newLocal, newWeb, reasoningFields, reasoningLevels)
 import Settings
 import Sizing
 import Store
@@ -46,9 +47,10 @@ import Transcript (ReplyView (..), smallButton)
 import Vault
 import Widgets
 
--- Ollama, then LM Studio. Pass a port on the command line to use another server.
+-- Ollama, LM Studio, then llama-server. Pass a port on the command line to use
+-- only that one.
 defaultPorts :: [Int]
-defaultPorts = [11434, 1234]
+defaultPorts = [11434, 1234, 8080]
 
 -- | Widest the conversation gets, in pixels.
 columnWidth :: Int32
@@ -92,6 +94,8 @@ data App = App
   , local, web :: Manager
   , textSize :: Int -> IO ()         -- larger (1), smaller (-1), normal (0)
   , folder :: Gtk.Label              -- where the chosen model is stored
+  , effort :: Gtk.ComboBoxText       -- how hard it thinks, if it has levels
+  , efforts :: IORef (Maybe ((Int, Text), Reasoning))  -- whose levels those are
   , chip :: Gtk.Box                  -- the folder attached to this chat
   , chipName :: Gtk.Label
   , attach, detach :: Gtk.Button
@@ -209,6 +213,9 @@ build themer key savedChats = do
   combo <- new Gtk.ComboBoxText []
   #packStart top reveal False False 0
   #packStart top combo False False 0
+  levels <- new Gtk.ComboBoxText
+    [#tooltipText := "How long the model thinks before it answers", #noShowAll := True]
+  #packStart top levels False False 0
   stored <- new Gtk.Label [#name := "location", #xalign := 0, #ellipsize := toEnum 2]
   #packStart top stored True True 4
   mark <- new Gtk.Label [#label := "Temporary chat · not saved", #noShowAll := True]
@@ -319,6 +326,7 @@ build themer key savedChats = do
            <*> newIORef [] <*> newIORef ("", 0) <*> pure showLevel
            <*> pure key <*> newIORef Nothing
            <*> newLocal <*> newWeb <*> newTextSizer <*> pure stored
+           <*> pure levels <*> newIORef Nothing
            <*> pure tag <*> pure tagName <*> pure give <*> pure remove
 
   themePicker themer themeBox win (#setText info)
@@ -335,9 +343,13 @@ build themer key savedChats = do
          n <- #getIndex row
          ids <- readIORef (rows app)
          forM_ (ids !! fromIntegral n) (openChat app)
+  _ <- on levels #changed $ do
+         byProgram <- readIORef (picking app)
+         unless byProgram $ #getActiveId levels >>= mapM_ (saveSetting "reasoning")
   _ <- on combo #changed $ do
          showWelcome app
          showFolder app
+         showLevels app
          checkContext app
          byProgram <- readIORef (picking app)
          unless byProgram $ selected app >>= mapM_ (saveSetting "model" . snd)
@@ -397,6 +409,12 @@ stop :: App -> IO ()
 stop app = readIORef (worker app) >>= mapM_ (\t ->
   void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread
 
+-- | "a", or "a, b or c".
+oneOf :: [Text] -> Text
+oneOf [] = ""
+oneOf [a] = a
+oneOf as = T.intercalate ", " (init as) <> " or " <> last as
+
 -- | Look for a model server, and keep looking until one answers.
 discover :: App -> [Int] -> IO ()
 discover app ports = look False
@@ -407,8 +425,8 @@ discover app ports = look False
         then do
           unless told $ ui $ #setText (status app) $
             "Waiting for a model server on 127.0.0.1, port "
-            <> T.intercalate " or " (map (T.pack . show) ports)
-            <> ". Start Ollama or LM Studio's server."
+            <> oneOf (map (T.pack . show) ports)
+            <> ". Start Ollama, LM Studio or llama-server."
           threadDelay 3000000
           look True
         else ui $ do
@@ -416,7 +434,7 @@ discover app ports = look False
           remembered <- loadSetting "model"
           writeIORef (models app) found
           writeIORef (picking app) True
-          forM_ found $ \(_, m) -> #appendText (picker app) m
+          forM_ found $ \(_, m) -> #appendText (picker app) (modelTitle m)
           writeIORef (picking app) False
           pickModel app (fromMaybe 0 (remembered >>= (`elemIndex` map snd found)))
           selectModelOf app =<< readIORef (current app)
@@ -435,7 +453,28 @@ selected app = do
   pure $ if i >= 0 && fromIntegral i < length found then Just (found !! fromIntegral i) else Nothing
 
 showWelcome :: App -> IO ()
-showWelcome app = selected app >>= \m -> #setText (welcome app) (maybe "Hermit" snd m)
+showWelcome app = selected app >>= \m -> #setText (welcome app) (maybe "Hermit" (modelTitle . snd) m)
+
+-- | Offer the chosen model's reasoning levels, if it has any. Your last choice
+-- is kept for every model that has it.
+showLevels :: App -> IO ()
+showLevels app = do
+  chosen <- selected app
+  writeIORef (efforts app) Nothing
+  #hide (effort app)
+  forM_ chosen $ \(port, model) -> forkIO $ do
+    found <- reasoningLevels (local app) port model
+    forM_ found $ \(how, names, usual) -> ui $ do
+      now <- selected app
+      when (now == chosen) $ do
+        saved <- loadSetting "reasoning"
+        writeIORef (picking app) True
+        #removeAll (effort app)
+        forM_ names $ \n -> #append (effort app) (Just n) ("Reasoning: " <> n)
+        _ <- #setActiveId (effort app) (Just (maybe usual (\s -> if s `elem` names then s else usual) saved))
+        writeIORef (picking app) False
+        writeIORef (efforts app) (Just ((port, model), how))
+        #show (effort app)
 
 -- | Say beside the model's name where the server keeps it.
 showFolder :: App -> IO ()
@@ -840,6 +879,7 @@ busy app yes = do
   set (chatList app) [#sensitive := not yes]
   set (newButton app) [#sensitive := not yes]
   set (picker app) [#sensitive := not yes]
+  set (effort app) [#sensitive := not yes]
   set (attach app) [#sensitive := not yes]
   set (detach app) [#sensitive := not yes]
   image <- new Gtk.Image [#iconName := if yes then "media-playback-stop-symbolic" else "go-up-symbolic"]
@@ -917,7 +957,12 @@ sendMessage app port model old text = do
         , askUser = askPermission (window app) (isJust (chatFolder old))
         }
   instructions <- maybe "" (T.take 8000) <$> loadSetting "instructions.txt"
-  t <- forkFinally (runTurn (local app) (web app) hooks port model instructions (chatFolder old) (chatHistory old) text) $ \result -> ui $ do
+  listed <- readIORef (efforts app)
+  level <- #getActiveId (effort app)
+  let thinking = case (listed, level) of
+        (Just (whose, how), Just name) | whose == (port, model) -> reasoningFields how name
+        _ -> []
+  t <- forkFinally (runTurn (local app) (web app) hooks port model thinking instructions (chatFolder old) (chatHistory old) text) $ \result -> ui $ do
     case result of
       Right (Just (history, prompt)) -> do
         modifyIORef (current app) (\c -> c { chatHistory = history })

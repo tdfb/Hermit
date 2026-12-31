@@ -114,13 +114,17 @@ The build is defined in [`.github/workflows/windows.yml`](.github/workflows/wind
 ## Use
 
 ```sh
-hermit          # looks for Ollama (port 11434) and LM Studio (port 1234)
-hermit 8080     # or name the port of another server, such as llama-server
+hermit          # looks for Ollama (11434), LM Studio (1234) and llama-server (8080)
+hermit 9000     # or only at the port you name, for a server elsewhere
 ```
 
 For LM Studio, start its local server first. If no server is running yet,
 Hermit keeps checking and connects when one appears. It remembers the model you
-used last.
+used last. A model that `llama-server` names by its file, such as
+`/path/to/Name-00001-of-00005.gguf`, is listed as `Name`.
+
+For a model with reasoning levels, such as Qwen4 (`xhigh`, `high`, `low`,
+`off`), a second list beside the model's name picks how long it thinks.
 
 - Enter sends, Shift+Enter starts a new line.
 
