@@ -12,8 +12,8 @@ executable hermit
   main-is:          Main.hs
   hs-source-dirs:   src
   other-modules:
-    Agent Attach Context Export Folder Gauge Keyring Palette Markdown Net Settings Sizing Store
-    Theme Think Transcript Vault Widgets
+    Agent Attach Context Export Folder Gauge Keyring Palette Markdown Names Net Settings Sizing
+    Store Theme Think Transcript Vault Widgets
   default-language: GHC2021
   c-sources:        src/keyring_win.c
   extra-libraries:  advapi32
@@ -41,3 +41,12 @@ test-suite theme
   default-language: GHC2021
   ghc-options:      -Wall
   build-depends:    base, aeson, bytestring, text
+
+test-suite names
+  type:             exitcode-stdio-1.0
+  main-is:          NamesTest.hs
+  hs-source-dirs:   test src
+  other-modules:    Names
+  default-language: GHC2021
+  ghc-options:      -Wall
+  build-depends:    base, text

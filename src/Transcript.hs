@@ -15,7 +15,6 @@ import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
 
 import Markdown
-import Store (modelTitle)
 import Widgets
 
 smallButton :: Text -> Text -> IO () -> IO Gtk.Button
@@ -101,10 +100,11 @@ data ReplyView = ReplyView
 
 -- | The frame around a reply: model name, folded thinking, body, and a button
 -- copying the source.
-addReply :: Gtk.Box -> Text -> IORef Text -> IO ReplyView
-addReply column model source = do
+addReply :: Gtk.Box -> (Text, Text) -> IORef Text -> IO ReplyView
+addReply column (title, model) source = do
   box <- new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := 4]
-  who <- label (modelTitle model)
+  who <- label title
+  unless (title == model) $ set who [#tooltipText := model]
   styled "model" who
   expander <- new Gtk.Expander [#label := "Thinking…"]
   styled "thought" expander

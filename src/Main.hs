@@ -33,6 +33,7 @@ import Agent
 import Attach
 import Context
 import Export
+import Names (modelTitle)
 import Folder (checkFolder, forgetFolder)
 import Gauge
 import Net
@@ -434,7 +435,8 @@ discover app ports = look False
           remembered <- loadSetting "model"
           writeIORef (models app) found
           writeIORef (picking app) True
-          forM_ found $ \(_, m) -> #appendText (picker app) (modelTitle m)
+          title <- titles app
+          forM_ found $ \(_, m) -> #appendText (picker app) (title m)
           writeIORef (picking app) False
           pickModel app (fromMaybe 0 (remembered >>= (`elemIndex` map snd found)))
           selectModelOf app =<< readIORef (current app)
@@ -453,7 +455,16 @@ selected app = do
   pure $ if i >= 0 && fromIntegral i < length found then Just (found !! fromIntegral i) else Nothing
 
 showWelcome :: App -> IO ()
-showWelcome app = selected app >>= \m -> #setText (welcome app) (maybe "Hermit" (modelTitle . snd) m)
+showWelcome app = do
+  chosen <- selected app
+  title <- titles app
+  #setText (welcome app) (maybe "Hermit" (title . snd) chosen)
+  -- the full name stays a hover away
+  #setTooltipText (picker app) (snd <$> chosen)
+
+-- | What to call each model, given the ones on offer now.
+titles :: App -> IO (Text -> Text)
+titles app = modelTitle . map snd <$> readIORef (models app)
 
 -- | Offer the chosen model's reasoning levels, if it has any. Your last choice
 -- is kept for every model that has it.
@@ -635,7 +646,8 @@ chatRow app c = do
            ui (refreshList app))
     _ <- on export #activate $ do
            latest <- filter ((== chatId c) . chatId) <$> readIORef (chats app)
-           mapM_ (exportChat (window app) (#setText (status app))) (take 1 latest)
+           titles app >>= \title ->
+             mapM_ (exportChat (window app) (#setText (status app)) title) (take 1 latest)
     _ <- on delete #activate $ do
            yes <- confirm (window app) ("Delete “" <> chatTitle c <> "”? This can't be undone.") "Delete"
            when yes $ do
@@ -714,7 +726,8 @@ addEntry app entry = case entry of
     writeIORef (replyRow app) Nothing
   Reply m thought t -> do
     source <- newIORef t
-    view <- View.addReply (column app) m source
+    title <- titles app
+    view <- View.addReply (column app) (title m, m) source
     writeIORef (replyRow app) (Just (replyButtons view))
     View.showThought view True thought
     unless (T.null t) $ View.fill (replyTo app) (replyBody view) t >> #show (replyCopy view)
@@ -806,7 +819,8 @@ liveReply app model = readIORef (live app) >>= \l -> case l of
   Nothing -> do
     modifyIORef (pending app) (Reply model "" "" :)
     source <- newIORef ""
-    view <- View.addReply (column app) model source
+    title <- titles app
+    view <- View.addReply (column app) (title model, model) source
     writeIORef (replyRow app) (Just (replyButtons view))
     shown <- label ""
     set shown [#selectable := True]
