@@ -120,8 +120,13 @@ hermit 9000     # or only at the port you name, for a server elsewhere
 
 For LM Studio, start its local server first. If no server is running yet,
 Hermit keeps checking and connects when one appears. It remembers the model you
-used last. A model that `llama-server` names by its file, such as
-`/path/to/Name-00001-of-00005.gguf`, is listed as `Name`.
+used last.
+
+A model that `llama-server` names by its file is shown by family, version, size
+and variant: `/path/to/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` is listed as
+`Qwen4 35B`. Abliterated and uncensored models are marked as such, going by
+their names. The quantisation shows when it is all that tells two apart, and
+hovering shows the full name.
 
 For a model with reasoning levels, such as Qwen4 (`xhigh`, `high`, `low`,
 `off`), a second list beside the model's name picks how long it thinks.

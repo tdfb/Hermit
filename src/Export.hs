@@ -36,11 +36,11 @@ safe t
 plain :: Text -> Text
 plain = T.filter (`notElem` ("<>![]\n\r" :: String))
 
-toMarkdown :: Chat -> Text
-toMarkdown c = T.intercalate "\n\n" (("# " <> plain (chatTitle c)) : map entry (chatLog c)) <> "\n"
+toMarkdown :: (Text -> Text) -> Chat -> Text
+toMarkdown title c = T.intercalate "\n\n" (("# " <> plain (chatTitle c)) : map entry (chatLog c)) <> "\n"
   where
     entry (User t _) = "## You\n\n" <> safe t
-    entry (Reply m _ t) = "## " <> plain (modelTitle m) <> "\n\n" <> safe t
+    entry (Reply m _ t) = "## " <> plain (title m) <> "\n\n" <> safe t
     entry (Note t) = T.intercalate "\n" (map ("> " <>) (T.lines (safe t)))
 
 fileName :: Text -> FilePath
@@ -50,8 +50,8 @@ fileName title = case T.unpack (T.strip (T.map tidy title)) of
   where tidy ch = if ch `elem` ("/\\:*?\"<>|" :: String) || ch < ' ' then ' ' else ch
 
 -- | Ask where to save, then write a file only you can read. 'say' shows the outcome.
-exportChat :: Gtk.Window -> (Text -> IO ()) -> Chat -> IO ()
-exportChat parent say c = do
+exportChat :: Gtk.Window -> (Text -> IO ()) -> (Text -> Text) -> Chat -> IO ()
+exportChat parent say title c = do
   dialog <- Gtk.fileChooserNativeNew (Just "Export chat (the file is not encrypted)")
     (Just parent) Gtk.FileChooserActionSave (Just "Export") (Just "Cancel")
   Gtk.fileChooserSetCurrentName dialog (T.pack (fileName (chatTitle c)))
@@ -66,5 +66,5 @@ exportChat parent say c = do
     -- Temporary files are created readable by their owner only.
     write path = do
       (tmp, h) <- openTempFile (takeDirectory path) ".hermit-export.md"
-      (hSetEncoding h utf8 >> TIO.hPutStr h (toMarkdown c) >> hClose h >> renameFile tmp path)
+      (hSetEncoding h utf8 >> TIO.hPutStr h (toMarkdown title c) >> hClose h >> renameFile tmp path)
         `onException` (hClose h >> removeFile tmp)

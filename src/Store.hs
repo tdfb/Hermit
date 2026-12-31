@@ -4,7 +4,6 @@
 -- Nothing here touches the network.
 module Store
   ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat, rekey, rewind
-  , modelTitle
   ) where
 
 import Control.Exception (IOException, handle)
@@ -12,7 +11,6 @@ import Control.Monad
 import Data.Aeson hiding (Key)
 import qualified Data.Aeson as Aeson
 import Data.Aeson.Types (parseMaybe)
-import Data.Char (isDigit)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
@@ -26,22 +24,6 @@ import System.Directory
 import System.FilePath
 
 import Vault
-
--- | A model's name as shown. llama-server calls a model by its file's path, so
--- @/path/to/Name-00001-of-00005.gguf@ reads as @Name@. Other names are left
--- alone, and the server is always sent the name it gave.
-modelTitle :: Text -> Text
-modelTitle model
-  | ".gguf" `T.isSuffixOf` T.toLower model && not (T.null name) = name
-  | otherwise = model
-  where
-    name = unsharded (T.dropEnd 5 (T.takeWhileEnd (\c -> c /= '/' && c /= '\\') model))
-    -- a model split into parts ends in -00001-of-00005
-    unsharded file =
-      let (front, total) = T.breakOnEnd "-of-" file
-          (kept, part) = T.breakOnEnd "-" (T.dropEnd 4 front)
-      in if number total && number part && not (T.null kept) then T.dropEnd 1 kept else file
-    number t = not (T.null t) && T.all isDigit t
 
 -- | One thing shown in the transcript.
 data Entry

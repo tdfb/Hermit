@@ -23,6 +23,8 @@ test:
 	build/test/folder
 	$(GHC) -Wall -isrc -outputdir build/test/themeobj -o build/test/theme test/ThemeTest.hs
 	build/test/theme
+	$(GHC) -Wall -isrc -outputdir build/test/namesobj -o build/test/names test/NamesTest.hs
+	build/test/names
 
 clean:
 	rm -rf build dist
