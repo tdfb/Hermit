@@ -5,7 +5,7 @@ module Agent (Hooks (..), runTurn) where
 
 import Control.Monad
 import Data.Aeson
-import Data.Aeson.Types (parseMaybe)
+import Data.Aeson.Types (Pair, parseMaybe)
 import qualified Data.ByteString as B
 import Data.IORef
 import Data.Text (Text)
@@ -70,9 +70,9 @@ fetchTool = object
 
 -- | Returns the new history and the size of the last prompt in tokens, or
 -- Nothing if the server refused.
-runTurn :: Manager -> Manager -> Hooks -> Int -> Text -> Text -> Maybe FilePath -> [Value] -> Text
-        -> IO (Maybe ([Value], Maybe Int))
-runTurn local web hooks port model instructions folder past text = do
+runTurn :: Manager -> Manager -> Hooks -> Int -> Text -> [Pair] -> Text -> Maybe FilePath
+        -> [Value] -> Text -> IO (Maybe ([Value], Maybe Int))
+runTurn local web hooks port model thinking instructions folder past text = do
   asked <- newIORef (0 :: Int)
   readSoFar <- newIORef (0 :: Int)
   let user = object ["role" .= ("user" :: Text), "content" .= text]
@@ -83,6 +83,7 @@ runTurn local web hooks port model instructions folder past text = do
               [ "model" .= model, "stream" .= True
               , "stream_options" .= object ["include_usage" .= True]
               , "messages" .= (systemPrompt folder instructions : msgs) ]
+              ++ thinking
               ++ [ "tools" .= (fetchTool : maybe [] (const folderTools) folder) | offer ]
         onStatus hooks "Waiting for the model…"
         answer <- streamChat local port body $ \event -> case event of

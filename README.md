@@ -123,6 +123,9 @@ Hermit keeps checking and connects when one appears. It remembers the model you
 used last. A model that `llama-server` names by its file, such as
 `/path/to/Name-00001-of-00005.gguf`, is listed as `Name`.
 
+For a model with reasoning levels, such as Qwen4 (`xhigh`, `high`, `low`,
+`off`), a second list beside the model's name picks how long it thinks.
+
 - Enter sends, Shift+Enter starts a new line.
 
 | Key | Does |
