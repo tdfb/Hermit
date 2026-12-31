@@ -96,6 +96,7 @@ data ReplyView = ReplyView
   , replyBody :: Gtk.Box
   , replyButtons :: Gtk.Box
   , replyCopy :: Gtk.Button
+  , replyRead :: Gtk.Button      -- ^ reads it aloud; hidden until Main shows it
   }
 
 -- | The frame around a reply: model name, folded thinking, body, and a button
@@ -114,7 +115,9 @@ addReply column (title, model) source = do
   body <- new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := 8]
   buttons <- row Gtk.AlignStart
   copy <- copyButton (readIORef source)
+  aloud <- iconButton "audio-volume-high-symbolic" "Read aloud"
   #packStart buttons copy False False 0
+  #packStart buttons aloud False False 0
   #packStart box who False False 0
   #packStart box expander False False 0
   #packStart box body False False 0
@@ -123,7 +126,8 @@ addReply column (title, model) source = do
   #showAll box
   #hide expander
   #hide copy
-  pure (ReplyView expander thought body buttons copy)
+  #hide aloud
+  pure (ReplyView expander thought body buttons copy aloud)
 
 showThought :: ReplyView -> Bool -> Text -> IO ()
 showThought view finished thought = unless (T.null thought) $ do

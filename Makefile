@@ -15,7 +15,7 @@ deps:
 	  libghc-gi-cairo-render-dev libghc-gi-cairo-connector-dev \
 	  libghc-http-client-dev libghc-http-client-tls-dev libghc-network-uri-dev \
   libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev \
-	  libsecret-1-dev pkg-config
+	  libsecret-1-dev pkg-config alsa-utils
 
 test:
 	mkdir -p build/test
@@ -25,6 +25,8 @@ test:
 	build/test/theme
 	$(GHC) -Wall -isrc -outputdir build/test/namesobj -o build/test/names test/NamesTest.hs
 	build/test/names
+	$(GHC) -Wall -isrc -outputdir build/test/speechobj -o build/test/speech test/SpeechTest.hs
+	build/test/speech
 
 clean:
 	rm -rf build dist

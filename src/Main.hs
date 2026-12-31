@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE CPP, LambdaCase, OverloadedStrings, OverloadedLabels #-}
 
 -- | Hermit: a small chat window for models served on this computer.
 -- The layout follows Open WebUI: saved chats on the left, conversation on the right.
@@ -40,6 +40,8 @@ import Net
   (Reasoning, contextLength, listModels, modelFolder, newLocal, newWeb, reasoningFields, reasoningLevels)
 import Settings
 import Sizing
+import Speakable
+import Speech
 import Store
 import Theme
 import Think
@@ -100,7 +102,17 @@ data App = App
   , chip :: Gtk.Box                  -- the folder attached to this chat
   , chipName :: Gtk.Label
   , attach, detach :: Gtk.Button
+  -- speech
+  , speech :: Speech
+  , mic :: Gtk.Button
+  , hearing :: IORef Hearing
+  , talking :: IORef (Maybe (IORef Text, ThreadId, IO ()))  -- what is being read, and how to tidy up
+  , readReplies :: Gtk.CheckButton
+  , newest :: IORef (Maybe (Gtk.Button, IORef Text))     -- the last reply's "read aloud"
   }
+
+-- | Where a spoken message is.
+data Hearing = Silent | Listening Recording | Writing ThreadId (MVar ())
 
 -- | A reply while it streams in.
 data Live = Live
@@ -201,6 +213,21 @@ build themer key savedChats = do
   #packStart aside fresh False False 0
   #packStart aside find False False 0
   #packStart aside listScroll True True 0
+  -- speech, if packaging/speech.sh has been run
+  spk <- findSpeech
+  let canTalk = not (null (voices spk)) && isJust (player spk)
+      canHear = isJust (listener spk) && isJust (recorder spk)
+  aloud <- new Gtk.CheckButton [#label := "Read replies aloud", #marginStart := 8]
+  when canTalk $ do
+    loadSetting "readaloud" >>= \v -> set aloud [#active := v == Just "on"]
+    #packStart aside aloud False False 0
+  spokenBox <- new Gtk.ComboBoxText [#tooltipText := "The language you speak. Naming it is about twice as fast."]
+  when canHear $ do
+    forM_ [("any", "I speak: any language"), ("en", "I speak: English"), ("pt", "I speak: Português")] $
+      \(ident, name) -> #append spokenBox (Just ident) name
+    chosen <- loadSetting "speechlanguage"
+    _ <- #setActiveId spokenBox (Just (fromMaybe "any" chosen))
+    #packStart aside spokenBox False False 0
   #packStart aside themeBox False False 0
   #packStart whole aside False False 0
 
@@ -255,6 +282,8 @@ build themer key savedChats = do
   go <- iconButton "go-up-symbolic" "Send (Enter)"
   set go [#name := "send"]
   #packEnd actions go False False 0
+  talkButton <- iconButton "audio-input-microphone-symbolic" "Speak your message"
+  when canHear $ #packEnd actions talkButton False False 0
   (ring, showLevel) <- newGauge
   #packEnd actions ring False False 0
   give <- iconButton "folder-open-symbolic" "Give this chat a folder to read"
@@ -329,11 +358,19 @@ build themer key savedChats = do
            <*> newLocal <*> newWeb <*> newTextSizer <*> pure stored
            <*> pure levels <*> newIORef Nothing
            <*> pure tag <*> pure tagName <*> pure give <*> pure remove
+           <*> pure spk <*> pure talkButton <*> newIORef Silent <*> newIORef Nothing
+           <*> pure aloud <*> newIORef Nothing
 
   themePicker themer themeBox win (#setText info)
 
   -- events
-  _ <- on win #destroy $ finish app >> Gtk.mainQuit
+  _ <- on win #destroy $ silence app >> finish app >> Gtk.mainQuit
+  _ <- on talkButton #clicked $ talk app
+  _ <- on aloud #toggled $ do
+         yes <- get aloud #active
+         saveSetting "readaloud" (if yes then "on" else "off")
+         unless yes $ hush app
+  _ <- on spokenBox #changed $ #getActiveId spokenBox >>= mapM_ (saveSetting "speechlanguage")
   _ <- on hideBar #clicked $ #hide aside >> #show reveal
   _ <- on reveal #clicked $ #show aside >> #hide reveal
   _ <- on fresh #clicked $ startNew app
@@ -383,6 +420,8 @@ shortcut app event = do
   mods <- get event #state
   running <- readIORef (worker app)
   edit <- readIORef (editing app)
+  reading <- readIORef (talking app)
+  spoken <- readIORef (hearing app)
   let control = Gdk.ModifierTypeControlMask `elem` mods
                 && Gdk.ModifierTypeMod1Mask `notElem` mods
       shift = Gdk.ModifierTypeShiftMask `elem` mods
@@ -398,6 +437,8 @@ shortcut app event = do
       | control, k `elem` [Gdk.KEY_0, Gdk.KEY_KP_0] -> done $ textSize app 0
     Gdk.KEY_Escape
       | running /= Nothing -> done $ stop app
+      | Listening _ <- spoken -> done $ forget app
+      | isJust reading -> done $ hush app
       | edit /= Nothing -> done $ cancelEdit app
     _ -> pure False
 
@@ -583,6 +624,119 @@ themePicker themer box win say = do
            saveTheme name)
   readIORef shown >>= fill
 
+---------------------------------------------------------------- speech
+
+icon :: Gtk.Button -> Text -> Text -> IO ()
+icon button name tip = do
+  image <- new Gtk.Image [#iconName := name]
+  set button [#image := image, #tooltipText := tip]
+
+-- | The microphone button: start listening, or write down what was said.
+talk :: App -> IO ()
+talk app = readIORef (hearing app) >>= \case
+  Silent -> do
+    hush app
+    record (speech app) (ui (writeDown app)) >>= \case
+      Nothing -> #setText (status app) "The microphone can't be used."
+      Just recording -> do
+        writeIORef (hearing app) (Listening recording)
+        icon (mic app) "media-playback-stop-symbolic" "Done speaking (Esc cancels)"
+        #setText (status app) "Listening… click the square when you're done."
+  Listening _ -> writeDown app
+  Writing _ _ -> pure ()
+
+-- | End the recording and put its words in the message box, for you to send.
+writeDown :: App -> IO ()
+writeDown app = readIORef (hearing app) >>= \case
+  Listening recording -> do
+    set (mic app) [#sensitive := False]
+    #setText (status app) "Writing it down…"
+    language <- loadSetting "speechlanguage"
+    done <- newEmptyMVar
+    let write = finishRecording recording
+          >>= maybe (pure Nothing) (fmap Just . transcribe (speech app) language)
+    thread <- flip forkFinally (\_ -> putMVar done ()) $ do
+      result <- try write
+      ui $ do
+        writeIORef (hearing app) Silent
+        set (mic app) [#sensitive := True]
+        icon (mic app) "audio-input-microphone-symbolic" "Speak your message"
+        case result of
+          Left e -> #setText (status app)
+            ("Couldn't write that down: " <> T.take 300 (T.pack (displayException (e :: SomeException))))
+          Right Nothing -> #setText (status app) "Nothing was recorded. Check the microphone."
+          Right (Just "") -> #setText (status app) "Didn't catch anything."
+          Right (Just said) -> do
+            #setText (status app) ""
+            draft <- T.stripEnd <$> composed app
+            setComposed app (if T.null draft then said else draft <> " " <> said)
+            #grabFocus (input app)
+    writeIORef (hearing app) (Writing thread done)
+  _ -> pure ()
+
+-- | Drop a recording without writing it down.
+forget :: App -> IO ()
+forget app = readIORef (hearing app) >>= \case
+  Listening recording -> do
+    writeIORef (hearing app) Silent
+    _ <- finishRecording recording
+    icon (mic app) "audio-input-microphone-symbolic" "Speak your message"
+    #setText (status app) ""
+  _ -> pure ()
+
+-- | Stop recording and reading as the window closes, without touching it.
+silence :: App -> IO ()
+silence app = do
+  readIORef (talking app) >>= mapM_ (\(_, thread, _) -> killThread thread)
+  readIORef (hearing app) >>= \case
+    Listening recording -> void (finishRecording recording)
+    -- waited for, so that the recording's file is removed
+    Writing thread done -> killThread thread >> takeMVar done
+    Silent -> pure ()
+
+-- | Stop reading aloud.
+hush :: App -> IO ()
+hush app = readIORef (talking app) >>= mapM_ (\(_, thread, tidy) -> do
+  writeIORef (talking app) Nothing
+  _ <- forkIO (killThread thread)  -- can block, so not on the GTK thread
+  tidy)
+
+-- | Offer to read a reply, once there is something in it.
+offerReading :: App -> ReplyView -> IORef Text -> IO ()
+offerReading app view source = do
+  text <- readIORef source
+  unless (T.null text || null (voices (speech app)) || isNothing (player (speech app))) $ do
+    let button = replyRead view
+    #show button
+    _ <- on button #clicked $ do
+      now <- readIORef (talking app)
+      case now of
+        Just (which, _, _) | which == source -> hush app
+        _ -> readOut app button source
+    writeIORef (newest app) (Just (button, source))
+
+readOut :: App -> Gtk.Button -> IORef Text -> IO ()
+readOut app button source = do
+  hush app
+  text <- speakable <$> readIORef source
+  listening <- readIORef (hearing app) >>= \case
+    Listening _ -> pure True
+    _ -> pure False
+  -- it would be heard by the microphone
+  unless (listening || T.null text) $ do
+    icon button "media-playback-stop-symbolic" "Stop reading"
+    let tidy = icon button "audio-volume-high-symbolic" "Read aloud"
+    thread <- forkFinally (readAloud (speech app) text) $ \result -> do
+      me <- myThreadId
+      ui $ readIORef (talking app) >>= \case
+        Just (_, thread, _) | thread == me -> do
+          writeIORef (talking app) Nothing
+          tidy
+          either (\e -> #setText (status app)
+            ("Couldn't read it aloud: " <> T.take 300 (T.pack (displayException e)))) pure result
+        _ -> pure ()
+    writeIORef (talking app) (Just (source, thread, tidy))
+
 ---------------------------------------------------------------- sidebar
 
 matches :: Text -> Chat -> Bool
@@ -703,6 +857,8 @@ store app c = saveChat (vault app) c `catch` \e ->
 -- | Show the current chat from scratch.
 render :: App -> IO ()
 render app = do
+  hush app
+  writeIORef (newest app) Nothing
   c <- readIORef (current app)
   #getChildren (column app) >>= mapM_ #destroy
   writeIORef (userRow app) Nothing
@@ -731,6 +887,7 @@ addEntry app entry = case entry of
     writeIORef (replyRow app) (Just (replyButtons view))
     View.showThought view True thought
     unless (T.null t) $ View.fill (replyTo app) (replyBody view) t >> #show (replyCopy view)
+    offerReading app view source
   Note t -> View.addNote (column app) t
 
 -- | Put "edit" under your last message and "try again" under its reply.
@@ -863,6 +1020,7 @@ sealReply app = do
     View.showThought view True thought
     answer <- readIORef (liveSource l)
     unless (T.null answer) $ View.fill (replyTo app) (replyBody view) answer
+    offerReading app view (liveSource l)
     #destroy (liveShown l))  -- after adding, so the view doesn't jump
   writeIORef (live app) Nothing
 
@@ -950,6 +1108,8 @@ sendMessage app port model old text = do
   #setText (status app) ""
   saveSetting "model" model
   withdrawActions app
+  hush app
+  writeIORef (newest app) Nothing
   writeIORef (stick app) True
   writeIORef (live app) Nothing
   now <- getCurrentTime
@@ -991,6 +1151,14 @@ sendMessage app port model old text = do
     sealReply app
     finish app
     readIORef (current app) >>= commit app  -- history may have changed
+    case result of
+      Right (Just _) -> do
+        wanted <- get (readReplies app) #active
+        silent <- readIORef (hearing app) >>= \case
+          Silent -> pure True
+          _ -> pure False
+        when (wanted && silent) $ readIORef (newest app) >>= mapM_ (uncurry (readOut app))
+      _ -> pure ()
     writeIORef (worker app) Nothing
     #setText (status app) ""
     busy app False

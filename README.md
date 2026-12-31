@@ -10,8 +10,8 @@ Haskell. It works with anything that offers an OpenAI-compatible API on
 The layout follows Open WebUI: saved chats in a collapsible sidebar (grouped by
 date, searchable, rename and delete), a model picker at the top left, and a
 rounded message box. Replies are formatted from Markdown, with code blocks you
-can copy. It deliberately leaves out workspaces, notes, channels, folders,
-voice and image attachments.
+can copy. It deliberately leaves out workspaces, notes, channels, folders and
+image attachments.
 
 ## Network behaviour
 
@@ -47,7 +47,7 @@ Needs Ubuntu 24.04 or newer on x86_64.
 ```sh
 make deps       # once: compiler and libraries from Ubuntu's repositories
 make appimage   # creates dist/Hermit-x86_64.AppImage
-make test       # checks the attached-folder limits and theme files
+make test       # checks folder limits, theme files, model names and speech text
 ```
 
 The first `make appimage` downloads the AppImage tool and runtime from GitHub
@@ -66,6 +66,38 @@ ln -sf ~/Applications/Hermit-x86_64.AppImage ~/.local/bin/hermit
 
 If `hermit` is not found afterwards, log out and in again so that
 `~/.local/bin` is added to your `PATH`.
+
+## Speech (optional)
+
+Speak your messages and have replies read to you, in English or Brazilian
+Portuguese. [Whisper](https://github.com/ggml-org/whisper.cpp) and
+[Piper](https://github.com/OHF-Voice/piper1-gpl) do it on your computer; nothing
+is sent anywhere, and each runs only while you use it. Linux only for now.
+
+```sh
+sudo apt install python3-venv curl alsa-utils
+packaging/speech.sh          # a small speech model, 190 MB
+packaging/speech.sh large    # or a larger one, 575 MB: more accurate, slower
+```
+
+This installs into `~/.local/share/local-speech`, shared with
+[Lantern](https://github.com/tdfb/Lantern), and downloads about 600 MB (1 GB
+with `large`). The speech model and voices are checked against checksums in the
+script. Piper itself and the Python packages it needs come from PyPI at a pinned
+Piper version, without checksums. Start Hermit again afterwards; to remove
+speech, delete that folder.
+
+- **The microphone button** starts listening, and the square ends it. The words
+  go into the message box for you to check and send. Esc cancels. A recording
+  stops by itself after two minutes.
+- **The speaker under a reply** reads it aloud, without code or web addresses.
+  Tick **Read replies aloud** in the sidebar to hear each new reply.
+- Naming your language in the sidebar makes writing down about twice as fast as
+  **any language**.
+- The recording is kept in a file only you can read while it is written down,
+  then deleted. It is never saved with the chat.
+
+The buttons only appear when the engines are installed.
 
 ## Folders
 
@@ -106,6 +138,7 @@ What differs from Linux:
   `io.github.tdfb.Hermit/chat-key`.
 - Chats and preferences are in `%APPDATA%\hermit`. Standing instructions go in
   `%APPDATA%\hermit\instructions.txt`; Notepad is fine for writing it.
+- There is no speech yet.
 - The System theme is light, even if Windows is in dark mode. Pick Dracula or
   Julia for dark.
 
@@ -140,7 +173,7 @@ For a model with reasoning levels, such as Qwen4 (`xhigh`, `high`, `low`,
 | Ctrl+K | search chats |
 | Ctrl+B | show or hide the sidebar |
 | Ctrl and + or − | larger or smaller text (Ctrl+0 for normal) |
-| Esc | stop a reply, or cancel an edit |
+| Esc | stop a reply, a recording or reading aloud, or cancel an edit |
 
 - To answer one part of a reply, select it and click **Reply** (also in the
   right-click menu). It goes into the message box as a quotation, and you can add
@@ -259,6 +292,8 @@ it; delete its file there to remove it.
 | `src/Widgets.hs` | dialogs and GTK helpers |
 | `src/Theme.hs` | layout styling and colours |
 | `src/Palette.hs` | reading theme files |
+| `src/Speech.hs` | microphone, Whisper and Piper |
+| `src/Speakable.hs` | a reply as it is read aloud |
 | `src/Settings.hs` | small preferences such as the theme and last model |
 | `src/Sizing.hs` | text size and window size |
 
