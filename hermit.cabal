@@ -12,7 +12,7 @@ executable hermit
   main-is:          Main.hs
   hs-source-dirs:   src
   other-modules:
-    Agent Attach Context Export Folder Gauge Keyring Palette Markdown Names Net Settings Sizing
+    Agent Attach Context Export Folder Gauge Keyring Palette Markdown Names Net Settings Sizing Speakable Speech
     Store Theme Think Transcript Vault Widgets
   default-language: GHC2021
   c-sources:        src/keyring_win.c
@@ -22,7 +22,16 @@ executable hermit
       base, aeson, bytestring, cmark-gfm, cryptonite, directory, filepath
     , gi-gdk, gi-glib, gi-gobject, gi-gtk, gi-pango, haskell-gi-base
     , gi-cairo-connector, gi-cairo-render, http-client, http-client-tls, http-types
-    , memory, network-uri, text, time
+    , memory, network-uri, process, text, time
+
+test-suite speech
+  type:             exitcode-stdio-1.0
+  main-is:          SpeechTest.hs
+  hs-source-dirs:   test src
+  other-modules:    Speakable Speech
+  default-language: GHC2021
+  ghc-options:      -Wall
+  build-depends:    base, aeson, bytestring, cmark-gfm, directory, filepath, process, text
 
 test-suite folder
   type:             exitcode-stdio-1.0
