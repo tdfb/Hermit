@@ -17,6 +17,7 @@ import System.FilePath ((</>))
 
 import Folder (Attached (..), checkFolder, checkWritable, forgetFolder)
 import Settings
+import Room
 import Store
 import Tools
 import Transcript (smallButton)
@@ -93,7 +94,7 @@ setFolders :: App -> [Attached] -> IO ()
 setFolders app new' = do
   c <- readIORef (current app)
   let gone = any (`notElem` map attachedPath new') (map attachedPath (chatFolders c))
-      history = if gone then forgetFolder (chatHistory c) else chatHistory c
+      history = if gone then forgetSummary (forgetFolder (chatHistory c)) else chatHistory c
   changeChat app c { chatFolders = new', chatHistory = history }
 
 setCommands :: App -> Bool -> IO ()

@@ -94,6 +94,7 @@ retry app = do
   case (running, chosen, rewind c) of
     (Nothing, Just (port, model), Just (before, text)) -> do
       writeIORef (current app) before
+      writeIORef (measured app) ("", 0)
       render app
       sendMessage app port model before text
     (Nothing, Nothing, _) -> #setText (status app) "No model is available yet."
@@ -122,6 +123,7 @@ submit app = do
     case (edit, rewind c) of
       (Just draft, Just (before, previous)) -> do
         writeIORef (editing app) Nothing
+        writeIORef (measured app) ("", 0)  -- counted with the message being replaced
         -- a title taken from the old message follows the new one
         let before' = if null (chatLog before) && chatTitle before == titleFrom previous
                         then before { chatTitle = "" } else before
@@ -207,17 +209,23 @@ sendMessage app port model old text = do
         , onText = ui . addText app model
         , onThought = ui . addThought app model
         , onNote = ui . addNote app
+        , onFull = askRoom (window app)
         , askUser = askTool (window app)
         }
   thinking <- reasoning app port model
   prepare <- setupFor app old
+  (ident, counted) <- readIORef (measured app)
+  let before = if ident == chatId old && counted > 0 then Just counted else Nothing
   let turn = do
         setup <- prepare
-        runTurn (local app) (web app) hooks port model thinking setup (chatHistory old) text
+        runTurn (local app) (web app) hooks port model thinking setup before (chatHistory old) text
   t <- forkFinally turn $ \result -> ui $ do
     case result of
-      Right (Just (history, prompt)) -> do
-        modifyIORef (current app) (\c -> c { chatHistory = history })
+      Right (Just (history, prompt, summarized)) -> do
+        -- after a summary, taking a message back cuts to just after it
+        let recut (User said _) | summarized = User said (Just 2)
+            recut kept = kept
+        modifyIORef (current app) (\c -> c { chatHistory = history, chatLog = map recut (chatLog c) })
         -- the server's count of what it was sent, plus the answer just added
         forM_ prompt $ \n -> writeIORef (measured app)
           (chatId old, n + estimate (drop (length history - 1) history))

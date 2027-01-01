@@ -129,11 +129,30 @@ change is noted in the chat.
 - **Deleting the chat** deletes the folder's path and everything read, with the
   chat. Your files are not touched.
 - What is read counts toward the model's context: up to 40 KB per read and
-  200 KB per message.
+  200 KB per message, and less per read when the [context is
+  small](#a-full-context).
 - It needs a model that supports tool calling.
 
 **Read a change before allowing it.** Anything you later run or build, such as a
 script or a Makefile, can do whatever you can.
+
+### A full context
+
+When the server says how long the model's context is, Hermit keeps to it:
+
+- One read, command or page brings in at most a quarter of it, less as it
+  fills. A long file is read in several pieces.
+- At about three quarters full, Hermit asks what to do:
+  - **Drop old reads:** what earlier tool calls brought back is replaced by a
+    note, and the model can call them again.
+  - **Summarize:** the model writes a summary and carries on from it. Details can
+    be lost or wrong.
+  - **Answer now:** it stops reading and replies with what it has.
+- It asks the same if the server refuses a request as too long.
+
+Your chat on screen stays complete; only what the model is sent changes. After
+either of the first two the server reads the shortened chat again, so expect a
+pause. Detaching a folder also removes a summary that may repeat its files.
 
 ## Commands
 
@@ -377,6 +396,7 @@ it; delete its file there to remove it.
 | `src/Attach.hs` | dropped files and chat titles |
 | `src/Folder.hs` | the folders attached to a chat, and the file tools |
 | `src/Context.hs` | how much context a chat takes |
+| `src/Room.hs` | what gets cut when the context fills up |
 | `src/Gauge.hs` | the ring that shows it |
 | `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |

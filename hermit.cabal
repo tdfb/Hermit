@@ -12,7 +12,7 @@ executable hermit
   main-is:          Main.hs
   hs-source-dirs:   src
   other-modules:
-    Agent Attach Context Diff Export Folder Gauge Keyring Palette Markdown Names Net Sandbox Settings Sizing Skills
+    Agent Attach Context Diff Export Folder Gauge Keyring Palette Markdown Names Net Room Sandbox Settings Sizing Skills
     Speakable Speech Store Theme Think Tools Transcript Vault Widgets
     Window.Access Window.Build Window.Composer Window.Conversation Window.Models Window.Reply Window.Sidebar
     Window.State Window.Themes Window.Usage Window.Voice
@@ -43,6 +43,15 @@ test-suite folder
   default-language: GHC2021
   ghc-options:      -Wall
   build-depends:    base, aeson, bytestring, directory, filepath, process, regex-tdfa, text
+
+test-suite room
+  type:             exitcode-stdio-1.0
+  main-is:          RoomTest.hs
+  hs-source-dirs:   test src
+  other-modules:    Room
+  default-language: GHC2021
+  ghc-options:      -Wall
+  build-depends:    base, aeson, bytestring, text
 
 test-suite theme
   type:             exitcode-stdio-1.0
