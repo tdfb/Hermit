@@ -147,7 +147,8 @@ When the server says how long the model's context is, Hermit keeps to it:
     note, and the model can call them again.
   - **Summarize:** the model writes a summary and carries on from it. Details can
     be lost or wrong. It is asked with thinking off, so that the room goes to the
-    summary.
+    summary. Hermit adds its own list of the files and lines already read, and
+    asks the model not to go through them again.
   - **Answer now:** it stops reading and replies with what it has.
 - It asks the same if the server refuses a request as too long.
 - Tick **Do this for the rest of this chat** and it does that by itself, up to

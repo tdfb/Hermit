@@ -165,6 +165,7 @@ runTurn local web hooks port model thinking given before past text = do
   known <- newIORef Nothing              -- the context's size, once the server says
   counted <- newIORef ((, length past) <$> before)  -- tokens, and the messages they cover
   asked <- newIORef (0 :: Int)
+  seen <- newIORef []                   -- the files read for this reply
   closing <- newIORef False              -- you chose to have it answer now
   summarized <- newIORef False
   asking' <- newIORef text              -- what you asked, with anything added since
@@ -172,7 +173,7 @@ runTurn local web hooks port model thinking given before past text = do
       progress msgs = readIORef summarized >>= onProgress hooks msgs
       tools = filter (offered setup) allTools
       limit = if null (folders setup) && not (commands setup) then maxChatRounds else maxWorkRounds
-      env = Env local web hooks setup counters (map toolName tools) most
+      env = Env local web hooks setup counters (map toolName tools) most seen
 
       contextSize = readIORef known >>= \case
         Nothing -> do
@@ -227,7 +228,8 @@ runTurn local web hooks port model thinking given before past text = do
                     let files = not (null (folders setup)) || commands setup
                     latest <- readIORef asking'
                     -- if it is still nearly full, summarizing again won't help
-                    room True useTools False (recap files summary ++ [user latest])
+                    done' <- readIORef seen
+                    room True useTools False (recap files done' summary ++ [user latest])
           _ -> pure msgs
 
       summarize useTools size msgs = do
@@ -336,6 +338,7 @@ data Env = Env
   , envCount :: Counters
   , envNames :: [Text]
   , envMost :: IORef Int
+  , envSeen :: IORef [Text]
   }
 
 -- | Go ahead if the settings or an earlier answer say so; otherwise ask.
@@ -428,7 +431,12 @@ runTool env call = case findTool (callName call) of
         Just path ->
           let from = number args "start_line" 1
           in look tool ("read", "Read") (path <> (if from > 1 then " from line " <> T.pack (show from) else ""))
-               (readIORef (envMost env) >>= \m -> readPartUpTo m (folders setup) path from)
+               (do m <- readIORef (envMost env)
+                   out <- readPartUpTo m (folders setup) path from
+                   forM_ out $ \text -> modifyIORef (envSeen env) $ \known ->
+                     let this = oneLine (readRecord path from text)  -- the model chose the path
+                     in if this `elem` known then known else known ++ [this]
+                   pure out)
       "file_glob_search" -> case str args "pattern" of
         Nothing -> missing "pattern"
         Just p -> look tool ("find files matching", "Looked for files matching") p (globSearch (folders setup) p)

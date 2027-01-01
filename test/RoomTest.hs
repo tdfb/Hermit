@@ -28,8 +28,8 @@ main = do
       dropped = dropOld chat
       long = "start" <> T.replicate 5000 "é" <> "end"
       cut = fit 1000 long
-      plain = recap False "the gist"
-      filed = recap True "the gist"
+      plain = recap False [] "the gist"
+      filed = recap True ["a.hs, all of it"] "the gist"
       expect what ok = if ok then Nothing else Just what
       failures = [ f | Just f <-
         [ expect "an old result was kept" (dropped !! 2 /= chat !! 2 && droppable chat == 1)
@@ -48,6 +48,11 @@ main = do
         , expect "a call cut off part way was taken for a whole one"
             (wholeArguments "{\"path\": \"a\"}" && not (wholeArguments "{\"path\": \"a") && not (wholeArguments ""))
         , expect "a cut reply with and without an answer read the same" (cutNote True /= cutNote False)
+        , expect "a read was recorded wrongly"
+            (readRecord "a.hs" 1 "x\ny\n[Lines 1 to 2 of 9. For more, read again with start_line 3.]" == "a.hs, lines 1 to 2 of 9"
+              && readRecord "a.hs" 1 "x\n" == "a.hs, all of it" && readRecord "a.hs" 5 "x\n" == "a.hs, from line 5 to the end")
+        , expect "the reads are not listed after a summary"
+            ("a.hs, all of it" `T.isInfixOf` T.pack (show filed))
         , expect "nearly full too soon or too late" (not (nearlyFull 1000 750) && nearlyFull 1000 751)
         , expect "one read may fill more than a quarter" (readLimit 16384 0 == 12288)
         , expect "reads don't shrink as the context fills"
