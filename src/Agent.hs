@@ -287,7 +287,7 @@ runTurn local web hooks port model thinking given before past text = do
             how = if off then quiet thinking else thinking
             body = object $
               chatRequest model how setup (if useTools then tools else []) offer msgs
-        onStatus hooks "Waiting for the model…"
+        onStatus hooks (if off then "Out of room while thinking, so asking again with thinking off…" else "Waiting for the model…")
         answer <- streamChat local port body $ \case
           Thinking t -> onStatus hooks "" >> onThought hooks t
           Chunk c -> onStatus hooks "" >> onText hooks c
@@ -309,9 +309,7 @@ runTurn local web hooks port model thinking given before past text = do
             let answered = not (T.null (T.strip (snd (splitThink said))))
                 -- all the room went on thinking: the same step again without it
                 again = cut && not answered && null calls && how /= quiet thinking
-            if again then do
-              writeIORef hushed True
-              onNote hooks "The model ran out of room while thinking, so it is asked again with thinking off."
+            if again then writeIORef hushed True
             else when cut $ onNote hooks (cutNote answered)
             if again then loop useTools rounds msgs else if offer && not (null calls)
               then do
@@ -331,6 +329,10 @@ runTurn local web hooks port model thinking given before past text = do
                 -- told to stop and still calling: no more tools after this
                 loop useTools (if done then limit else rounds + 1 :: Int) added
               else do
+                -- said last, so that it sits under the answer it is about
+                readIORef hushed >>= \quieted -> when quieted $ onNote hooks $
+                  if answered then "The answer above was written with thinking off, because the model ran out of room while thinking."
+                  else "The model ran out of room while thinking. It was asked again with thinking off, and still wrote no answer."
                 now <- readIORef summarized
                 pure (Just (msgs ++ [assistant said []], prompt, now))
 
