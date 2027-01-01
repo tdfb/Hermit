@@ -28,7 +28,8 @@ mkdir -p "$app/usr/bin" "$app/usr/lib" "$app/usr/share/doc/hermit"
 cp build/hermit "$app/usr/bin/"
 cp LICENSE "$app/usr/share/doc/hermit/"
 
-cmark=0.29.0.gfm.6
+# its version differs between Ubuntu releases
+cmark=$(ldd build/hermit | sed -n 's/^[[:space:]]*libcmark-gfm\.so\.\([^ ]*\) .*/\1/p')
 for pair in libgmp.so.10:libgmp10 libffi.so.8:libffi8 libgirepository-1.0.so.1:libgirepository-1.0-1 \
     "libcmark-gfm.so.$cmark:libcmark-gfm$cmark" \
     "libcmark-gfm-extensions.so.$cmark:libcmark-gfm-extensions$cmark"; do
