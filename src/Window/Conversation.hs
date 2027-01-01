@@ -8,7 +8,7 @@ import Control.Exception
 import Control.Monad
 import Data.GI.Base
 import Data.IORef
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Aeson.Types (Pair)
@@ -108,7 +108,7 @@ busy app yes = do
   set (picker app) [#sensitive := not yes]
   set (effort app) [#sensitive := not yes]
   set (attach app) [#sensitive := not yes]
-  set (commandsOn app) [#sensitive := not yes]
+  set (commandsOn app) [#sensitive := not yes && isJust (boxed app)]
   #getChildren (chips app) >>= mapM_ (\row -> set row [#sensitive := not yes])
   image <- new Gtk.Image [#iconName := if yes then "media-playback-stop-symbolic" else "go-up-symbolic"]
   set (send app) [#image := image, #tooltipText := if yes then "Stop (Esc)" else "Send (Enter)"]

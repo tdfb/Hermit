@@ -9,7 +9,9 @@ import Data.GI.Base
 import Data.IORef
 import Data.Time
 import Data.Int (Int32)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
+import System.Directory (findExecutable)
+import System.Info (os)
 import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
 
@@ -149,7 +151,15 @@ build themer key savedChats = do
   set run [#image := runIcon, #alwaysShowImage := True]
   styled "flat" run
   sandboxHere <- findSandbox
-  when (isJust sandboxHere) $ #show runIcon >> #show run
+  unless (os == "mingw32") $ do  -- commands are Linux only
+    when (isNothing sandboxHere) $ do  -- greyed out, saying why
+      installed <- isJust <$> findExecutable "bwrap"
+      set run
+        [ #sensitive := False
+        , #tooltipText := if installed
+            then "Commands are off: the sandbox (bubblewrap) couldn't start. On Ubuntu this is usually AppArmor; see Commands in Hermit's README."
+            else "Commands need bubblewrap. Install it with \"sudo apt install bubblewrap\", then restart Hermit." ]
+    #show runIcon >> #show run
   #packStart actions run False False 0
   attached <- vbox 4
   set attached [#halign := Gtk.AlignStart]

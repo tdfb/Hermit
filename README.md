@@ -189,8 +189,29 @@ processes a command starts. A command can talk to a program that listens on a
 socket file inside an attached folder. And as with changes, what it writes in
 your folders may run later with your full rights.
 
-`make deps` installs bubblewrap. Without a working one there is no terminal
-button.
+`make deps` installs bubblewrap. Without a working one the terminal button is
+greyed out, and hovering over it says why.
+
+### Ubuntu 24.04
+
+Ubuntu stops programs from creating user namespaces, which bubblewrap needs, and
+24.04 has no rule that lets it (`bwrap: loopback: Failed RTM_NEWADDR`). Ubuntu
+provides one to switch on:
+
+```sh
+sudo apt install apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Know what this opens: any program that runs `bwrap` may then create user
+namespaces, which make kernel bugs easier to exploit. The rule keeps what runs
+inside from getting extra privileges. To undo it:
+
+```sh
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+sudo rm /etc/apparmor.d/bwrap-userns-restrict
+```
 
 ## Web search
 

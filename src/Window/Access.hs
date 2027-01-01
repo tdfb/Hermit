@@ -57,10 +57,11 @@ showChips app = do
     #showAll row
   set (chips app) [#visible := not (null (chatFolders c))]
   writeIORef (showing app) True
-  set (commandsOn app)
-    [ #active := chatCommands c
-    , #label := if chatCommands c then "Commands on" else ""
-    , #tooltipText := if chatCommands c
+  let able = isJust (boxed app)
+      enabled = able && chatCommands c
+  set (commandsOn app) [#active := enabled, #label := if enabled then "Commands on" else ""]
+  when able $ set (commandsOn app)  -- without a sandbox it says why instead
+    [ #tooltipText := if enabled
         then "Commands are on for this chat. They run in a sandbox, and you are asked first."
         else "Let this chat run commands, in a sandbox" ]
   writeIORef (showing app) False
