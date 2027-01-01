@@ -7,7 +7,7 @@ GHC_PKG ?= $(GHC)-pkg
 installed = $(shell $(GHC_PKG) list --simple-output $(1) 2>/dev/null)
 CRYPTO = $(if $(and $(call installed,crypton),$(call installed,cryptonite)),-hide-package cryptonite)
 
-build/hermit: $(wildcard src/*.hs) src/keyring.c
+build/hermit: $(wildcard src/*.hs src/Window/*.hs) src/keyring.c
 	mkdir -p build
 	$(GHC) $(CRYPTO) -O2 -threaded -split-sections -optl-s '-optl-Wl,-rpath,$$ORIGIN/../lib' \
 	  -Wall -isrc -outputdir build -o $@ src/Main.hs src/keyring.c \

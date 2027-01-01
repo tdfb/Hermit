@@ -14,6 +14,8 @@ executable hermit
   other-modules:
     Agent Attach Context Diff Export Folder Gauge Keyring Palette Markdown Names Net Sandbox Settings Sizing Skills
     Speakable Speech Store Theme Think Tools Transcript Vault Widgets
+    Window.Access Window.Build Window.Composer Window.Conversation Window.Models Window.Reply Window.Sidebar
+    Window.State Window.Themes Window.Usage Window.Voice
   default-language: GHC2021
   c-sources:        src/keyring_win.c
   extra-libraries:  advapi32

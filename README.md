@@ -378,7 +378,18 @@ it; delete its file there to remove it.
 | `src/Keyring.hs`, `src/keyring.c` | the login keyring |
 | `src/keyring_win.c` | the same for Windows |
 | `src/Markdown.hs` | formatting replies |
-| `src/Main.hs` | the window |
+| `src/Main.hs` | starting up |
+| `src/Window/State.hs` | what the window knows |
+| `src/Window/Build.hs` | its layout, buttons and keys |
+| `src/Window/Conversation.hs` | showing a chat and sending |
+| `src/Window/Reply.hs` | a reply as it streams in |
+| `src/Window/Composer.hs` | the message box and editing |
+| `src/Window/Sidebar.hs` | the list of chats |
+| `src/Window/Models.hs` | finding and choosing a model |
+| `src/Window/Access.hs` | folders, commands and tool settings |
+| `src/Window/Voice.hs` | the speech buttons |
+| `src/Window/Usage.hs` | filling the context ring |
+| `src/Window/Themes.hs` | the theme list |
 | `src/Transcript.hs` | message widgets |
 | `src/Think.hs` | `<think>` tags |
 | `src/Widgets.hs` | dialogs and GTK helpers |
