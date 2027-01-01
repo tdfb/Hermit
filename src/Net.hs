@@ -10,7 +10,7 @@ module Net
   ( newLocal, newWeb
   , listModels, contextLength, modelFolder, streamChat, Event (..), Reply (..), ToolCall (..)
   , Reasoning (..), reasoningLevels, reasoningFields
-  , parseWebUrl, showUrl, urlHost, fetchUrl
+  , parseWebUrl, showUrl, urlHost, fetchUrl, searchAvailable, searchWeb
   ) where
 
 import Control.Applicative ((<|>))
@@ -26,7 +26,7 @@ import Data.List (elemIndex, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (decodeUtf8With)
+import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Network.HTTP.Client
 import Network.HTTP.Client.TLS (tlsManagerSettings)
@@ -294,7 +294,7 @@ fetchUrl :: Manager -> URI -> IO Text
 fetchUrl mgr uri = handle (\(e :: HttpException) -> pure ("Request failed: " <> brief e)) $ do
   base <- requestFromURI uri
   let req = base { redirectCount = 0, cookieJar = Nothing
-                 , requestHeaders = [("User-Agent", "hermit/0.4")] }
+                 , requestHeaders = [("User-Agent", "hermit/0.5")] }
   result <- timeout 30000000 $ withResponse req mgr $ \res -> do
     let code = statusCode (responseStatus res)
         header n = utf8 <$> lookup n (responseHeaders res)
@@ -302,7 +302,7 @@ fetchUrl mgr uri = handle (\(e :: HttpException) -> pure ("Request failed: " <> 
     case header "Location" of
       Just loc | code >= 300 && code < 400 ->
         pure ("HTTP " <> tshow code <> ": the page moved to " <> absolute loc
-              <> ". Call fetch_url with that address to follow it.")
+              <> ". Call fetch_url_content with that address to follow it.")
       _ | not (any (`T.isInfixOf` kind) ["text/", "json", "xml"]) ->
             pure ("HTTP " <> tshow code <> ": not a text page (" <> kind <> ").")
         | otherwise -> do
@@ -320,6 +320,37 @@ fetchUrl mgr uri = handle (\(e :: HttpException) -> pure ("Request failed: " <> 
     absolute loc = case parseURIReference (T.unpack loc) of
       Just r -> showUrl (r `relativeTo` uri)
       Nothing -> loc
+
+---------------------------------------------------------------- searching
+
+-- | Whether a SearXNG search program is answering on this computer.
+searchAvailable :: Manager -> Int -> IO Bool
+searchAvailable mgr port = handle (\(_ :: HttpException) -> pure False) $ do
+  req <- localRequest port "/healthz"
+  res <- timeout 1000000 (httpLbs req mgr)
+  pure (maybe False ((== 200) . statusCode . responseStatus) res)
+
+-- | Ask SearXNG, which passes the query on to public search engines.
+searchWeb :: Manager -> Int -> Text -> IO Text
+searchWeb mgr port wanted = handle (\(e :: HttpException) -> pure ("The search failed: " <> T.take 200 (T.pack (show e)))) $ do
+  req <- localRequest port "/search"
+  let asked = setQueryString [("q", Just (encodeUtf8 wanted)), ("format", Just "json")] req
+  result <- timeout 30000000 $ withResponse asked mgr $ \res ->
+    if statusCode (responseStatus res) /= 200
+      then pure ("The search program answered HTTP " <> T.pack (show (statusCode (responseStatus res))) <> ".")
+      else do
+        bytes <- brReadSome (responseBody res) (2 * 1024 * 1024)
+        pure (maybe "The search program's answer couldn't be read." format
+                (decode bytes >>= parseMaybe hits))
+  pure (fromMaybe "The search timed out." result)
+  where
+    hits = withObject "search" $ \o -> o .: "results" >>= mapM (withObject "result" $ \r ->
+      (,,) <$> r .:? "title" .!= "" <*> r .:? "url" .!= "" <*> r .:? "content" .!= "")
+    format :: [(Text, Text, Text)] -> Text
+    format [] = "No results."
+    format found = T.intercalate "\n\n"
+      [ T.take 200 title <> "\n" <> T.take 500 url <> "\n" <> T.take 500 content
+      | (title, url, content) <- take 8 found ]
 
 -- Rough HTML to text: enough for a model to read, not a real parser.
 stripHtml :: Text -> Text

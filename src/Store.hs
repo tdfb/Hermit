@@ -14,15 +14,16 @@ import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time
-import System.Directory
+import System.Directory hiding (Permissions (..))
 import System.FilePath
 
+import Folder (Attached (..))
 import Vault
 
 -- | One thing shown in the transcript.
@@ -40,7 +41,8 @@ data Chat = Chat
   , chatHistory :: [Value]  -- ^ what the model is sent: finished exchanges only
   , chatLog :: [Entry]      -- ^ what you see
   , chatTemporary :: Bool   -- ^ never written to disk
-  , chatFolder :: Maybe FilePath  -- ^ the model may read files in it
+  , chatFolders :: [Attached]  -- ^ the model may use files in them
+  , chatCommands :: Bool   -- ^ whether it may ask to run commands
   }
 
 instance ToJSON Entry where
@@ -62,7 +64,7 @@ newChat :: IO Chat
 newChat = do
   now <- getCurrentTime
   let ident = T.pack (formatTime defaultTimeLocale "%Y%m%d-%H%M%S-%q" now)
-  pure (Chat ident "" now [] [] False Nothing)
+  pure (Chat ident "" now [] [] False [] False)
 
 magic :: B.ByteString
 magic = "HERMITC1"
@@ -80,7 +82,8 @@ decodeChat :: Text -> B.ByteString -> Maybe Chat
 decodeChat ident bytes = do
   v <- decodeStrict bytes
   case fromJSON v of
-    Success (Saved title time history entries folder) -> Just (Chat ident title time history entries False folder)
+    Success (Saved title time history entries folders commands) ->
+      Just (Chat ident title time history entries False folders commands)
     Error _ -> Nothing
 
 readChat :: Key -> Text -> IO (Maybe Chat)
@@ -134,18 +137,25 @@ encryptOldChats key dir = do
         copy <- readChat key ident
         when (isJust copy) $ removeFile path
 
-data Saved = Saved Text UTCTime [Value] [Entry] (Maybe FilePath)
+data Saved = Saved Text UTCTime [Value] [Entry] [Attached] Bool
 
 instance FromJSON Saved where
-  parseJSON = withObject "chat" $ \o ->
-    Saved <$> o .: "title" <*> o .: "time" <*> o .: "history" <*> o .: "log" <*> o .:? "folder"
+  parseJSON = withObject "chat" $ \o -> do
+    -- earlier versions had at most one folder, which could only be read
+    old <- o .:? "folder"
+    listed <- o .:? "folders" >>= mapM (mapM (withObject "folder" $ \f ->
+                Attached <$> f .: "path" <*> f .:? "write" .!= False))
+    let folders = fromMaybe [ Attached path False | Just path <- [old] ] listed
+    Saved <$> o .: "title" <*> o .: "time" <*> o .: "history" <*> o .: "log"
+          <*> pure folders <*> o .:? "commands" .!= False
 
 saveChat :: Key -> Chat -> IO ()
 saveChat key c = unless (chatTemporary c) $ do
   path <- chatFile (chatId c)
   sealed <- seal key (context (chatId c)) $ BL.toStrict $ encode $ object
     [ "title" .= chatTitle c, "time" .= chatTime c
-    , "history" .= chatHistory c, "log" .= chatLog c, "folder" .= chatFolder c ]
+    , "history" .= chatHistory c, "log" .= chatLog c, "commands" .= chatCommands c
+    , "folders" .= [ object ["path" .= attachedPath a, "write" .= writable a] | a <- chatFolders c ] ]
   writePrivate path (magic <> sealed)
 
 deleteChat :: Text -> IO ()

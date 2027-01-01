@@ -21,6 +21,7 @@ import qualified GI.Gtk as Gtk
 import Network.HTTP.Client (Manager)
 import System.Directory (getHomeDirectory)
 import System.Environment (getArgs)
+import System.FilePath ((</>))
 import System.Exit (die)
 import Text.Read (readMaybe)
 #ifdef mingw32_HOST_OS
@@ -34,17 +35,21 @@ import Attach
 import Context
 import Export
 import Names (modelTitle)
-import Folder (checkFolder, forgetFolder)
+import Folder (Attached (..), checkFolder, checkWritable, forgetFolder)
 import Gauge
 import Net
-  (Reasoning, contextLength, listModels, modelFolder, newLocal, newWeb, reasoningFields, reasoningLevels)
+  ( Reasoning, contextLength, listModels, modelFolder, newLocal, newWeb, reasoningFields, reasoningLevels
+  , searchAvailable )
+import Sandbox
 import Settings
 import Sizing
+import Skills
 import Speakable
 import Speech
 import Store
 import Theme
 import Think
+import Tools
 import qualified Transcript as View
 import Transcript (ReplyView (..), smallButton)
 import Vault
@@ -99,9 +104,13 @@ data App = App
   , folder :: Gtk.Label              -- where the chosen model is stored
   , effort :: Gtk.ComboBoxText       -- how hard it thinks, if it has levels
   , efforts :: IORef (Maybe ((Int, Text), Reasoning))  -- whose levels those are
-  , chip :: Gtk.Box                  -- the folder attached to this chat
-  , chipName :: Gtk.Label
-  , attach, detach :: Gtk.Button
+  , chips :: Gtk.Box                 -- the folders attached to this chat
+  , attach :: Gtk.Button
+  -- tools
+  , boxed :: Maybe Sandbox           -- if commands can be run safely here
+  , commandsOn :: Gtk.ToggleButton
+  , showing :: IORef Bool            -- the program, not you, is setting that button
+  , grants :: IORef [(Text, IORef [Text])]  -- what each chat has been allowed
   -- speech
   , speech :: Speech
   , mic :: Gtk.Button
@@ -228,6 +237,9 @@ build themer key savedChats = do
     chosen <- loadSetting "speechlanguage"
     _ <- #setActiveId spokenBox (Just (fromMaybe "any" chosen))
     #packStart aside spokenBox False False 0
+  toolsButton <- new Gtk.Button [#label := "Tools\8230"]
+  styled "flat" toolsButton
+  #packStart aside toolsButton False False 0
   #packStart aside themeBox False False 0
   #packStart whole aside False False 0
 
@@ -286,23 +298,21 @@ build themer key savedChats = do
   when canHear $ #packEnd actions talkButton False False 0
   (ring, showLevel) <- newGauge
   #packEnd actions ring False False 0
-  give <- iconButton "folder-open-symbolic" "Give this chat a folder to read"
+  give <- iconButton "folder-open-symbolic" "Attach a folder to this chat"
   #packStart actions give False False 0
-  tag <- hbox 6
-  set tag [#name := "folderchip", #halign := Gtk.AlignStart, #noShowAll := True]
-  tagIcon <- new Gtk.Image [#iconName := "folder-symbolic"]
-  tagName <- new Gtk.Label [#ellipsize := toEnum 2, #maxWidthChars := 60]
-  remove <- iconButton "window-close-symbolic" "Remove the folder from this chat"
-  #packStart tag tagIcon False False 0
-  #packStart tag tagName False False 0
-  #packStart tag remove False False 0
-  forM_ [tagIcon] #show
-  #show tagName
-  #show remove
+  run <- new Gtk.ToggleButton [#noShowAll := True]
+  runIcon <- new Gtk.Image [#iconName := "utilities-terminal-symbolic"]
+  set run [#image := runIcon, #alwaysShowImage := True]
+  styled "flat" run
+  sandboxHere <- findSandbox
+  when (isJust sandboxHere) $ #show runIcon >> #show run
+  #packStart actions run False False 0
+  attached <- vbox 4
+  set attached [#halign := Gtk.AlignStart]
   #packStart composer overlay False False 0
   #packStart composer actions False False 0
   #packStart bottom info False False 0
-  #packStart bottom tag False False 0
+  #packStart bottom attached False False 0
   #packStart bottom composer False False 0
   set bottom [#marginBottom := 14]
   #packStart main' bottom False False 0
@@ -357,7 +367,8 @@ build themer key savedChats = do
            <*> pure key <*> newIORef Nothing
            <*> newLocal <*> newWeb <*> newTextSizer <*> pure stored
            <*> pure levels <*> newIORef Nothing
-           <*> pure tag <*> pure tagName <*> pure give <*> pure remove
+           <*> pure attached <*> pure give
+           <*> pure sandboxHere <*> pure run <*> newIORef False <*> newIORef []
            <*> pure spk <*> pure talkButton <*> newIORef Silent <*> newIORef Nothing
            <*> pure aloud <*> newIORef Nothing
 
@@ -375,7 +386,10 @@ build themer key savedChats = do
   _ <- on reveal #clicked $ #show aside >> #hide reveal
   _ <- on fresh #clicked $ startNew app
   _ <- on give #clicked $ chooseFolder app
-  _ <- on remove #clicked $ setFolder app Nothing
+  _ <- on run #toggled $ do
+         byProgram <- readIORef (showing app)
+         unless byProgram $ get run #active >>= setCommands app
+  _ <- on toolsButton #clicked $ chooseTools app
   _ <- on find #searchChanged $ refreshList app
   _ <- on list #rowActivated $ \row -> do
          n <- #getIndex row
@@ -546,23 +560,50 @@ showFolder app = do
         #setText (folder app) (T.filter (/= '\0') short)
         #setTooltipText (folder app) (Just ("Stored in " <> T.filter (/= '\0') path))
 
----------------------------------------------------------------- folder
+---------------------------------------------------------------- folders and tools
 
-showChip :: App -> IO ()
-showChip app = do
+-- | Show what this chat has been given: its folders, and whether it may run
+-- commands.
+showChips :: App -> IO ()
+showChips app = do
   c <- readIORef (current app)
+  running <- readIORef (worker app)
   home <- getHomeDirectory
-  forM_ (chatFolder c) $ \path -> do
-    let short = case stripPrefix home path of
+  #getChildren (chips app) >>= mapM_ #destroy
+  forM_ (chatFolders c) $ \a -> do
+    let path = attachedPath a
+        short = case stripPrefix home path of
           Just rest@(s : _) | s `elem` ['/', '\\'] -> "~" <> rest
           _ -> path
-    #setText (chipName app) (T.pack short <> "  (read-only)")
-    #setTooltipText (chip app) (Just (T.pack path))
-  set (chip app) [#visible := isJust (chatFolder c)]
+    row <- hbox 6
+    styled "folderchip" row
+    picture <- new Gtk.Image [#iconName := "folder-symbolic"]
+    name <- new Gtk.Label [#label := T.pack short, #ellipsize := toEnum 2, #maxWidthChars := 60, #tooltipText := T.pack path]
+    access <- smallButton
+      (if writable a then "document-edit-symbolic" else "changes-prevent-symbolic")
+      (if writable a then "Click to make it read-only" else "Click to let the model change files here")
+      (toggleWrite app a)
+    set access [#label := if writable a then "Read and write" else "Read-only"]
+    remove <- iconButton "window-close-symbolic" "Remove the folder from this chat"
+    _ <- on remove #clicked $ setFolders app (filter (/= a) (chatFolders c))
+    forM_ [Gtk.toWidget picture, Gtk.toWidget name, Gtk.toWidget access, Gtk.toWidget remove] $ \w ->
+      w >>= \widget -> #packStart row widget False False 0
+    #packStart (chips app) row False False 0
+    set row [#sensitive := isNothing running]
+    #showAll row
+  set (chips app) [#visible := not (null (chatFolders c))]
+  writeIORef (showing app) True
+  set (commandsOn app)
+    [ #active := chatCommands c
+    , #label := if chatCommands c then "Commands on" else ""
+    , #tooltipText := if chatCommands c
+        then "Commands are on for this chat. They run in a sandbox, and you are asked first."
+        else "Let this chat run commands, in a sandbox" ]
+  writeIORef (showing app) False
 
 chooseFolder :: App -> IO ()
 chooseFolder app = do
-  dialog <- Gtk.fileChooserNativeNew (Just "Choose a folder the model may read")
+  dialog <- Gtk.fileChooserNativeNew (Just "Choose a folder to attach (read-only until you say otherwise)")
     (Just (window app)) Gtk.FileChooserActionSelectFolder (Just "Attach") (Just "Cancel")
   answer <- Gtk.nativeDialogRun dialog
   chosen <- if answer == fromIntegral (fromEnum Gtk.ResponseTypeAccept)
@@ -570,24 +611,67 @@ chooseFolder app = do
   Gtk.nativeDialogDestroy dialog
   forM_ chosen $ \path -> checkFolder path >>= \checked -> case checked of
     Left why -> #setText (status app) why
-    Right real -> setFolder app (Just real)
+    Right real -> do
+      c <- readIORef (current app)
+      unless (real `elem` map attachedPath (chatFolders c)) $
+        setFolders app (chatFolders c ++ [Attached real False])
 
--- | Attach a folder to this chat, or take it away. Whatever the model read from
--- the folder being removed is taken out of what it is sent from now on.
-setFolder :: App -> Maybe FilePath -> IO ()
-setFolder app new' = do
-  running <- readIORef (worker app)
+toggleWrite :: App -> Attached -> IO ()
+toggleWrite app a = do
   c <- readIORef (current app)
-  when (running == Nothing && new' /= chatFolder c) $ do
-    let history = if isJust (chatFolder c) then forgetFolder (chatHistory c) else chatHistory c
-        changed = c { chatFolder = new', chatHistory = history }
+  let change = setFolders app [ if x == a then x { writable = not (writable x) } else x | x <- chatFolders c ]
+  if writable a then change else case checkWritable (attachedPath a) of
+    Left why -> #setText (status app) why
+    Right () -> change
+
+-- | Change this chat's folders. When one is taken away, whatever the model got
+-- from folders is taken out of what it is sent from now on.
+setFolders :: App -> [Attached] -> IO ()
+setFolders app new' = do
+  c <- readIORef (current app)
+  let gone = any (`notElem` map attachedPath new') (map attachedPath (chatFolders c))
+      history = if gone then forgetFolder (chatHistory c) else chatHistory c
+  changeChat app c { chatFolders = new', chatHistory = history }
+
+setCommands :: App -> Bool -> IO ()
+setCommands app yes = do
+  c <- readIORef (current app)
+  changeChat app c { chatCommands = yes }
+
+changeChat :: App -> Chat -> IO ()
+changeChat app changed = do
+  running <- readIORef (worker app)
+  when (running == Nothing) $ do
+    -- what you allowed was for the chat as it was
+    granted app (chatId changed) >>= \allowed' -> writeIORef allowed' []
     writeIORef (measured app) ("", 0)  -- the server's count no longer applies
     #setText (status app) ""
     -- a chat with nothing in it yet is saved along with its first message
-    if null (chatLog c) then writeIORef (current app) changed else commit app changed
-    showChip app
-    ui $ checkContext app
+    if null (chatLog changed) then writeIORef (current app) changed else commit app changed
+    ui $ showChips app >> checkContext app
     #grabFocus (input app)
+
+-- | What this chat has been allowed to do without asking again. Forgotten when
+-- Hermit closes.
+granted :: App -> Text -> IO (IORef [Text])
+granted app ident = readIORef (grants app) >>= \known -> case lookup ident known of
+  Just found -> pure found
+  Nothing -> do
+    fresh <- newIORef []
+    modifyIORef (grants app) ((ident, fresh) :)
+    pure fresh
+
+chooseTools :: App -> IO ()
+chooseTools app = do
+  chosen <- maybe [] readModes <$> loadSetting "tools"
+  dir <- configDir
+  let note = "Web tools always ask. Commands and changes to files are only offered in chats where you "
+        <> "switch them on. Skills are read from " <> T.pack (dir </> "skills") <> "."
+        <> (if isJust (boxed app) then "" else " Commands need bubblewrap, which isn't working here.")
+  toolSettings (window app) chosen note >>= mapM_ (\new' -> do
+    saveSetting "tools" (writeModes new')
+    -- a tool you now want asked about is asked about, whatever was allowed before
+    readIORef (grants app) >>= mapM_ (\(_, allowed') -> writeIORef allowed' []))
 
 -- | Fill the theme list, apply the saved one, and let a file be added.
 themePicker :: Themer -> Gtk.ComboBoxText -> Gtk.Window -> (Text -> IO ()) -> IO ()
@@ -868,7 +952,7 @@ render app = do
   forM_ [welcomeTop app, welcomeBottom app] $ \w -> set w [#visible := empty]
   set (scroller app) [#visible := not empty]
   set (temporaryMark app) [#visible := chatTemporary c]
-  showChip app
+  showChips app
   showWelcome app
   writeIORef (stick app) True
   mapM_ (addEntry app) (chatLog c)
@@ -1053,7 +1137,8 @@ busy app yes = do
   set (picker app) [#sensitive := not yes]
   set (effort app) [#sensitive := not yes]
   set (attach app) [#sensitive := not yes]
-  set (detach app) [#sensitive := not yes]
+  set (commandsOn app) [#sensitive := not yes]
+  #getChildren (chips app) >>= mapM_ (\row -> set row [#sensitive := not yes])
   image <- new Gtk.Image [#iconName := if yes then "media-playback-stop-symbolic" else "go-up-symbolic"]
   set (send app) [#image := image, #tooltipText := if yes then "Stop (Esc)" else "Send (Enter)"]
 
@@ -1128,15 +1213,28 @@ sendMessage app port model old text = do
         , onText = ui . addText app model
         , onThought = ui . addThought app model
         , onNote = ui . addNote app
-        , askUser = askPermission (window app) (isJust (chatFolder old))
+        , askUser = askTool (window app)
         }
-  instructions <- maybe "" (T.take 8000) <$> loadSetting "instructions.txt"
+  standing <- maybe "" (T.take 8000) <$> loadSetting "instructions.txt"
   listed <- readIORef (efforts app)
   level <- #getActiveId (effort app)
   let thinking = case (listed, level) of
         (Just (whose, how), Just name) | whose == (port, model) -> reasoningFields how name
         _ -> []
-  t <- forkFinally (runTurn (local app) (web app) hooks port model thinking instructions (chatFolder old) (chatHistory old) text) $ \result -> ui $ do
+  chosenModes <- maybe [] readModes <$> loadSetting "tools"
+  allowedHere <- granted app (chatId old)
+  found <- configDir >>= listSkills . (</> "skills")
+  searchAt <- (>>= readMaybe . T.unpack) <$> loadSetting "searchport"
+  let turn = do
+        let searching = fromMaybe 8888 searchAt
+        answering <- searchAvailable (local app) searching
+        let setup = Setup
+              { folders = chatFolders old, commands = chatCommands old, sandbox = boxed app
+              , modes = chosenModes, skills = found
+              , searchPort = if answering then Just searching else Nothing
+              , allowed = allowedHere, instructions = standing }
+        runTurn (local app) (web app) hooks port model thinking setup (chatHistory old) text
+  t <- forkFinally turn $ \result -> ui $ do
     case result of
       Right (Just (history, prompt)) -> do
         modifyIORef (current app) (\c -> c { chatHistory = history })

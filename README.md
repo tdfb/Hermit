@@ -15,19 +15,23 @@ image attachments.
 
 ## Network behaviour
 
-- Hermit talks to the model server on `127.0.0.1` and nothing else, until you
-  click **Allow once**.
-- The model can ask to read a web page. You see the full address first. The
-  default answer is **Deny**, and each request needs its own yes.
-- A request is a plain GET with no cookies. Redirects are not followed: the
-  model has to ask again for the new address.
+- By itself Hermit talks only to `127.0.0.1`: to your model server and, if you
+  set one up, your [search program](#web-search). Nothing goes to the internet
+  until you say yes.
+- The model can ask to read a web page or to search. You see the full address or
+  the words first. The default answer is **No**, and each one needs its own
+  yes. No setting or "allow" button changes that.
+- A page is fetched with a plain GET with no cookies. Redirects are not
+  followed: the model has to ask again for the new address.
 - Proxy environment variables are ignored.
 - Links in replies are shown as text and are not clickable. Images are never
   loaded. Nothing in a reply can make a request by itself.
-- All network code is in [`src/Net.hs`](src/Net.hs).
+- Commands have no network unless you approve that one command with
+  [internet access](#commands).
+- Hermit's own network code is in [`src/Net.hs`](src/Net.hs).
 
-**Read the address before allowing it.** A web page can try to talk a model
-into putting parts of your chat into the next address it asks for.
+**Read the address before allowing it.** A web page or a file can try to talk a
+model into putting parts of your chat into the next address it asks for.
 
 **Your model server is a separate program** with its own network access. Ollama
 can run "cloud" models on ollama.com. Hermit hides models whose names end in
@@ -47,7 +51,7 @@ Needs Ubuntu 24.04 or newer on x86_64.
 ```sh
 make deps       # once: compiler and libraries from Ubuntu's repositories
 make appimage   # creates dist/Hermit-x86_64.AppImage
-make test       # checks folder limits, theme files, model names and speech text
+make test       # checks folder and sandbox limits, theme files, model names and speech text
 ```
 
 The first `make appimage` downloads the AppImage tool and runtime from GitHub
@@ -101,22 +105,106 @@ The buttons only appear when the engines are installed.
 
 ## Folders
 
-The folder button under the message box gives **one chat** a folder to read.
-The model lists and opens files only when it needs them, and each look is noted
-in the chat.
+The folder button under the message box attaches a folder to **one chat**. Attach
+as many as you like. Each starts **Read-only**; click that word to change it to
+**Read and write**. The model looks only when it needs to, and each look and
+change is noted in the chat.
 
-- **Read-only.** Nothing is written. Hidden files and folders are skipped, links
-  are not followed, and nothing outside the folder can be reached.
-- Your whole home folder, a drive or a network share can't be attached.
-- **Remove** it with the × above the message box. What the model read from it is
-  no longer sent to the model; replies that quoted it stay in the chat.
+- It can list, read, search and find files by name, and see uncommitted git
+  changes (Linux).
+- In a **Read and write** folder it can also create files and change them. You
+  see the change first, and nothing is written until you say yes.
+- These file tools skip hidden files and folders, don't follow links, and reach
+  nothing outside the folder. [Commands](#commands) do see hidden files.
+- Your whole home folder, a drive, a network share and system folders such as
+  `/tmp` and `/run` can't be attached. A hidden folder, or one inside a hidden
+  folder, can only be read-only.
+- **Remove** a folder with the × beside it. What the model got from folders and
+  commands is no longer sent to it; replies that quoted it stay in the chat.
 - **Deleting the chat** deletes the folder's path and everything read, with the
   chat. Your files are not touched.
 - What is read counts toward the model's context: up to 40 KB per read and
-  100 KB per message.
+  200 KB per message.
 - It needs a model that supports tool calling.
-- Web requests still ask every time. Look at the address: a file could talk the
-  model into putting its contents there.
+
+**Read a change before allowing it.** Anything you later run or build, such as a
+script or a Makefile, can do whatever you can.
+
+## Commands
+
+Linux only. The model can run commands such as your tests or a build, **if you
+switch it on** for a chat with the terminal button under the message box. It is
+off in every new chat.
+
+You see each command in full and answer **No** (the default), **Yes**, or
+**Allow for the rest of this chat**. Allowing lasts until you close Hermit or
+change that chat's folders or settings.
+
+Each command runs in a [bubblewrap](https://github.com/containers/bubblewrap)
+sandbox:
+
+| It sees | It doesn't see or do |
+| --- | --- |
+| system programs and `/etc`, read-only | the rest of your home folder: SSH keys, browser data, your chats and their key |
+| the chat's folders, including hidden files such as `.env` | the network, including programs on this computer |
+| an empty home and `/tmp` of its own, thrown away afterwards | `sudo`, your running programs, your environment variables |
+
+- A command is stopped after two minutes, with everything it started. Long
+  output is cut to its start and end.
+- `.git/config` and `.git/hooks` at the top of a folder can't be changed,
+  because git runs what they name later, outside the sandbox.
+- The model can ask for **internet access** for one command. That is always
+  asked, even after "Allow". Such a command can also reach programs listening on
+  this computer, and could send anything in the folders elsewhere.
+- `git push` won't work, since your keys aren't there. Programs you installed
+  in your home folder (with pip, nvm, cargo, ghcup) aren't there either.
+
+The limits of this: a sandbox is not a virtual machine, and a fault in the
+kernel could let a program out. There is no limit on memory or on how many
+processes a command starts. A command can talk to a program that listens on a
+socket file inside an attached folder. And as with changes, what it writes in
+your folders may run later with your full rights.
+
+`make deps` installs bubblewrap. Without a working one there is no terminal
+button.
+
+## Web search
+
+The model can search the web through [SearXNG](https://github.com/searxng/searxng),
+a search program that runs on your computer and passes the words to public
+search engines. It is optional.
+
+```sh
+sudo apt install python3-venv git
+sh packaging/searxng.sh          # install and start, on 127.0.0.1:8888
+sh packaging/searxng.sh remove   # take it out again
+```
+
+Hermit offers the search whenever it finds the program running, and asks you
+before every search. The engines see your words and your IP address. For a
+SearXNG of your own on another port, put the number in
+`~/.config/hermit/searchport`; it needs the `json` format switched on.
+
+## Tools and skills
+
+**Tools…** in the sidebar sets each tool to **Automatic** (goes ahead), **Ask
+First** or **Excluded** (the model isn't offered it). Looking at files is
+Automatic to begin with, everything else asks, and the two web tools can't be
+made Automatic.
+
+| Tool | Does |
+| --- | --- |
+| `ls`, `read_file`, `file_glob_search`, `grep_search` | list, read, find and search files |
+| `view_diff` | uncommitted git changes (Linux) |
+| `create_new_file`, `single_find_and_replace`, `edit_existing_file` | change files |
+| `run_terminal_command` | commands (Linux) |
+| `fetch_url_content`, `search_web` | the web |
+| `read_skill` | your skills |
+
+A **skill** is a note of yours about how to do a particular job, which the model
+reads when it needs it. Put `name.md`, or `name/SKILL.md`, in
+`~/.config/hermit/skills` (`%APPDATA%\hermit\skills` on Windows). A
+`description:` line, or else the first line, tells the model what it is for.
 
 ## Windows
 
@@ -138,7 +226,7 @@ What differs from Linux:
   `io.github.tdfb.Hermit/chat-key`.
 - Chats and preferences are in `%APPDATA%\hermit`. Standing instructions go in
   `%APPDATA%\hermit\instructions.txt`; Notepad is fine for writing it.
-- There is no speech yet.
+- There is no speech yet, and no commands or git changes. Files work the same.
 - The System theme is light, even if Windows is in dark mode. Pick Dracula or
   Julia for dark.
 
@@ -214,7 +302,7 @@ For a model with reasoning levels, such as Qwen4 (`xhigh`, `high`, `low`,
 - A fetched page is cut to 8000 characters. If a model seems to lose track
   after reading one, raise its context length (`OLLAMA_CONTEXT_LENGTH` for
   Ollama).
-- Web access needs a model that supports tool calling. Others still chat.
+- Tools need a model that supports tool calling. Others still chat.
 
 ## Your data
 
@@ -275,10 +363,14 @@ it; delete its file there to remove it.
 | File | Contents |
 | --- | --- |
 | `src/Net.hs` | every network connection |
-| `src/Agent.hs` | the tool loop and permission check |
+| `src/Agent.hs` | the tool loop and permission checks |
+| `src/Tools.hs` | the tools and their settings |
+| `src/Sandbox.hs` | where commands run |
+| `src/Diff.hs` | the change shown to you |
+| `src/Skills.hs` | your skill files |
 | `src/Store.hs` | saved chats |
 | `src/Attach.hs` | dropped files and chat titles |
-| `src/Folder.hs` | the folder attached to a chat |
+| `src/Folder.hs` | the folders attached to a chat, and the file tools |
 | `src/Context.hs` | how much context a chat takes |
 | `src/Gauge.hs` | the ring that shows it |
 | `src/Export.hs` | Markdown export |

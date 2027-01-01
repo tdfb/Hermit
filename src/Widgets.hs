@@ -3,7 +3,7 @@
 
 -- | Small GTK helpers and dialogs.
 module Widgets
-  ( ui, styled, iconButton, copyButton, label, askPermission, confirm, promptText
+  ( ui, styled, iconButton, copyButton, label, askTool, toolSettings, confirm, promptText
   , alert, askOldPassphrase
   ) where
 
@@ -18,9 +18,9 @@ import qualified GI.Gdk as Gdk
 import qualified GI.GLib as GLib
 import qualified GI.Gtk as Gtk
 import qualified GI.Pango as Pango
-import Network.URI (URI)
-
-import Net (showUrl, urlHost)
+import Agent (Answer (..), Ask (..))
+import Diff (visible)
+import Tools
 import Vault
 
 -- | Run an action on the GTK thread. Safe to call from any thread.
@@ -137,32 +137,64 @@ askOldPassphrase = do
   #destroy dialog
   pure key
 
--- | Block the calling (worker) thread until you click. Anything but "Allow once" is a no.
-askPermission :: Gtk.Window -> Bool -> URI -> IO Bool
-askPermission parent folder uri = do
+-- | Block the calling (worker) thread until you click. Closing the box is a no.
+askTool :: Gtk.Window -> Ask -> IO Answer
+askTool parent ask = do
   answer <- newEmptyMVar
   open <- newIORef Nothing
   ui $ do
-    (dialog, area, deny) <- dialogWith parent "Allow web request?" "Deny" "Allow once"
-    set dialog [#defaultWidth := 520]
-    heading <- label ("The model wants to connect to " <> urlHost uri)
-    hint <- label $
-      "The full address is sent over the internet. Check it doesn't contain anything from your chat that you want to keep private."
-      <> if folder then " This chat can read a folder, so look for anything from your files too." else ""
-    box <- new Gtk.ScrolledWindow [#shadowType := Gtk.ShadowTypeIn, #minContentHeight := 90]
-    address <- new Gtk.TextView [#editable := False, #wrapMode := Gtk.WrapModeChar]
-    b <- #getBuffer address
-    #setText b (showUrl uri) (-1)
-    #add box address
+    (dialog, area, no) <- dialogWith parent (askTitle ask) "No" "Yes"
+    when (askAlways ask) $ () <$ #addButton dialog "Allow for the rest of this chat" 2
+    set dialog [#defaultWidth := 640]
+    heading <- label (visible (askHeading ask))
+    hint <- label (askHint ask)
+    styled "note" hint
+    box <- new Gtk.ScrolledWindow
+      [ #shadowType := Gtk.ShadowTypeIn, #minContentHeight := 90, #maxContentHeight := 360
+      , #propagateNaturalHeight := True, #overlayScrolling := False ]  -- the bar stays in sight
+    body <- new Gtk.TextView [#editable := False, #wrapMode := Gtk.WrapModeChar, #monospace := True]
+    b <- #getBuffer body
+    #setText b (visible (askBody ask)) (-1)
+    #add box body
     #packStart area heading False False 0
     #packStart area box True True 0
     #packStart area hint False False 0
 
     #setDefaultResponse dialog 0
     _ <- on dialog #response $ \r -> do
-      _ <- tryPutMVar answer (r == 1)
+      _ <- tryPutMVar answer (case r of 1 -> Yes; 2 -> Always; _ -> No)
       #destroy dialog
     writeIORef open (Just dialog)
     #showAll dialog
-    #grabFocus deny
+    #grabFocus no
   takeMVar answer `onException` ui (readIORef open >>= mapM_ #destroy)
+
+-- | Choose, for each tool, whether it goes ahead, asks or isn't offered.
+-- Returns the new choices, or Nothing if cancelled.
+toolSettings :: Gtk.Window -> [(Text, Mode)] -> Text -> IO (Maybe [(Text, Mode)])
+toolSettings parent chosen note = do
+  (dialog, area, _) <- dialogWith parent "Tools" "Cancel" "Save"
+  grid <- new Gtk.Grid [#columnSpacing := 16, #rowSpacing := 4]
+  rows <- forM (zip [0 ..] allTools) $ \(i, tool) -> do
+    name <- label (summary tool <> "\n" <> toolName tool)
+    set name [#hexpand := True]
+    box <- new Gtk.ComboBoxText [#valign := Gtk.AlignCenter]
+    forM_ (choices tool) $ \m -> #append box (Just (modeLabel m)) (modeLabel m)
+    _ <- #setActiveId box (Just (modeLabel (modeOf chosen tool)))
+    #attach grid name 0 i 1 1
+    #attach grid box 1 i 1 1
+    pure (tool, box)
+  scroll <- new Gtk.ScrolledWindow
+    [#hscrollbarPolicy := Gtk.PolicyTypeNever, #minContentHeight := 420]
+  #add scroll grid
+  said <- label note
+  styled "note" said
+  #packStart area scroll True True 0
+  #packStart area said False False 0
+  #showAll dialog
+  r <- #run dialog
+  picked <- forM rows $ \(tool, box) -> do
+    now <- #getActiveId box
+    pure [ (toolName tool, m) | m <- choices tool, Just (modeLabel m) == now ]
+  #destroy dialog
+  pure (if r == 1 then Just (concat picked) else Nothing)
