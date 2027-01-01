@@ -20,8 +20,8 @@ deps:
 	sudo apt install ghc make curl file libghc-gi-gtk-dev libghc-aeson-dev \
 	  libghc-gi-cairo-render-dev libghc-gi-cairo-connector-dev \
 	  libghc-http-client-dev libghc-http-client-tls-dev libghc-network-uri-dev \
-  libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev \
-	  libsecret-1-dev pkg-config alsa-utils
+  libghc-cmark-gfm-dev libghc-cryptonite-dev libghc-memory-dev libghc-regex-tdfa-dev \
+	  libsecret-1-dev pkg-config alsa-utils bubblewrap git
 
 test:
 	mkdir -p build/test
@@ -33,6 +33,8 @@ test:
 	build/test/names
 	$(GHC) -Wall -isrc -outputdir build/test/speechobj -o build/test/speech test/SpeechTest.hs
 	build/test/speech
+	$(GHC) -Wall -isrc -outputdir build/test/sandboxobj -o build/test/sandbox-check test/SandboxTest.hs
+	build/test/sandbox-check
 
 clean:
 	rm -rf build dist
