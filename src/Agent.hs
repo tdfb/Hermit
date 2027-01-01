@@ -219,7 +219,8 @@ runTurn local web hooks port model thinking given before past text = do
                 AnswerNow -> do
                   writeIORef closing True
                   onNote hooks $ if not spent then "The context is nearly full, so the model was told to stop reading."
-                    else "Room was made " <> T.pack (show (times - 1)) <> " times for this reply, so the model was told to stop reading."
+                    -- no count: 'times' includes tries at a summary that failed
+                    else "This reply reached its limit on making room, so the model was told to stop reading."
                   pure (if overflowed then dropNew msgs else msgs)
                 DropReads -> do
                   writeIORef counted Nothing
@@ -577,8 +578,10 @@ runTool env call = case findTool (callName call) of
               Finished _ o -> Left (T.take 500 o)
               TimedOut _ -> Left "git took too long."
 
+    -- only a request that goes out counts, not one you deny
+    sending = modifyIORef (requests count) (+ 1)
     web' act = do
-      n <- atomicModifyIORef' (requests count) (\k -> (k + 1, k))
+      n <- readIORef (requests count)
       if n >= maxRequests
         then pure "Too many web requests for one message. Answer with what you have."
         else act
@@ -593,6 +596,7 @@ runTool env call = case findTool (callName call) of
               , askHint = "The full address is sent over the internet. Check it doesn't contain anything from your chat" <> private <> "."
               , askAlways = False }
         asking tool True question ("You denied: " <> showUrl uri) (showUrl uri) $ do
+          sending
           note ("You allowed: " <> showUrl uri)
           onStatus hooks "Fetching…"
           fetchUrl (envWeb env) uri
@@ -607,6 +611,7 @@ runTool env call = case findTool (callName call) of
               , askHint = "This text goes to public search engines. Check it doesn't contain anything from your chat" <> private <> "."
               , askAlways = False }
         asking tool True question ("You denied a search: " <> oneLine query) (oneLine query) $ do
+          sending
           note ("Searched the web: " <> oneLine query)
           onStatus hooks "Searching…"
           searchWeb (envLocal env) port query
