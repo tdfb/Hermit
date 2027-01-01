@@ -11,6 +11,7 @@ module Sandbox
 import Control.Concurrent
 import Control.Exception
 import Control.Monad
+import Data.Maybe (isNothing)
 import Data.Bits
 import qualified Data.ByteString as B
 import Data.ByteString.Builder
@@ -122,7 +123,7 @@ runSandboxed (Sandbox bwrap) c = do
                        , total + B.length piece )
                 collect
         finished <- timeout (seconds c * 1000000) (collect >> waitForProcess handle')
-        when (finished == Nothing) (terminateProcess handle')
+        when (isNothing finished) (terminateProcess handle')
         (start, end, total) <- readMVar kept
         let dropped = total - B.length start - B.length end
             text = decode start

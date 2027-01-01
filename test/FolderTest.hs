@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, OverloadedStrings #-}
+{-# LANGUAGE LambdaCase, CPP, OverloadedStrings #-}
 
 -- | Checks that nothing outside the attached folders, or hidden in them, can be
 -- read or written through the file tools. Run with `make test` (Linux) or
@@ -6,9 +6,10 @@
 module Main (main) where
 
 import Control.Monad
+import Data.Maybe (catMaybes)
 import Data.Aeson (object, (.=), Value)
 import qualified Data.ByteString as B
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.List (isSubsequenceOf, subsequences)
 import qualified Data.Text as T
 import System.Directory
@@ -58,7 +59,7 @@ main = do
                 , ".env", ".git/config", "src/..", "project/../outside/secret.txt" ] ++ extra
 
   readable <- forM escapes $ \path ->
-    readPart one (T.pack path) 1 >>= \result -> case result of
+    readPart one (T.pack path) 1 >>= \case
       Left _ -> pure Nothing
       Right text -> pure (Just ("could read " ++ path ++ ": " ++ take 40 (T.unpack text)))
 
@@ -66,8 +67,8 @@ main = do
   let writes = escapes ++ [ "link/new.txt", ".hidden/x", "src/.x", "notes/new.txt", "src", "" ]
   written <- forM writes $ \path -> do
     made <- forM [Create (T.pack path) "BAD", Rewrite (T.pack path) "BAD", Replace (T.pack path) "SECRET" "BAD" True] $
-      \change -> planChange two change >>= either (const (pure False))
-        (\plan -> either (const False) (const True) <$> applyPlan two plan)
+      planChange two >=> either (const (pure False))
+        (fmap isRight . applyPlan two)
     pure (if or made then Just ("could write " ++ path) else Nothing)
   secret <- B.readFile (outside </> "secret.txt")
   newOutside <- doesFileExist (outside </> "new.txt")
@@ -180,8 +181,8 @@ main = do
         in counts a b == (length new - kept', length old - kept')
            && (old == new || (side ["  ", "- "] == old && side ["  ", "+ "] == new))
       wrong = [ (old, new) | old <- short, new <- short, not (faithful old new) ]
-      bad = [ why | Just why <- readable ++ written ++ checks
-                    ++ [ expect ("the diff is wrong for " ++ show (take 3 wrong)) (null wrong) ] ]
+      bad = catMaybes (readable ++ written ++ checks
+                    ++ [ expect ("the diff is wrong for " ++ show (take 3 wrong)) (null wrong) ])
   removePathForcibly base
   mapM_ putStrLn bad
   unless (null bad) exitFailure

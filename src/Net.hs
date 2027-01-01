@@ -18,7 +18,7 @@ module Net
 
 import Control.Applicative ((<|>))
 import Control.Exception (handle)
-import Control.Monad (when)
+import Control.Monad (unless)
 import Data.Aeson
 import Data.Aeson.Types (Pair, Parser, parseMaybe)
 import qualified Data.ByteString as B
@@ -26,7 +26,7 @@ import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (chr, isAlpha, toLower)
 import Data.List (elemIndex, sortOn)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
@@ -155,7 +155,7 @@ reasoningLevels mgr port model = do
       thinking <- o .: "thinking"
       values <- thinking .: "values"
       standard <- thinking .:? "default"
-      let names = sortOn rank [ n | Just n <- map level values ]
+      let names = sortOn rank (mapMaybe level values)
           usual = case standard >>= level of
             Just n | n `elem` names -> n
             _ | "high" `elem` names -> "high"
@@ -269,8 +269,8 @@ streamChat mgr port body emit = do
                 | otherwise -> case parseMaybe parseDelta v of
                     Nothing -> step more ts cs p x
                     Just d -> do
-                      when (not (T.null (dThought d))) (emit (Thinking (dThought d)))
-                      when (not (T.null (dText d))) (emit (Chunk (dText d)))
+                      unless (T.null (dThought d)) (emit (Thinking (dThought d)))
+                      unless (T.null (dText d)) (emit (Chunk (dText d)))
                       step more (dText d : ts) (foldl merge cs (dCalls d)) (dPrompt d <|> p) (x || dCut d)
       step complete texts calls prompt cut
 

@@ -126,7 +126,7 @@ readAloud speech text = forM_ (player speech) $ \aplay -> do
   -- one piece is made ahead of the one playing
   ready <- newEmptyMVar
   let make = do
-        forM_ (pieces 500 text) $ \piece -> synthesize speech piece >>= putMVar ready . Just . Right
+        forM_ (pieces 500 text) $ synthesize speech >=> putMVar ready . Just . Right
         putMVar ready Nothing
       listen = takeMVar ready >>= \case
         Nothing -> pure ()

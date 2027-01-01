@@ -296,7 +296,7 @@ build themer key savedChats = do
          #getCharCount buffer >>= \n -> set hint [#visible := n == 0]
          checkContext app
          warm app
-  _ <- on go #clicked $ readIORef (worker app) >>= \running -> case running of
+  _ <- on go #clicked $ readIORef (worker app) >>= \case
          Just _ -> stop app
          Nothing -> submit app
   _ <- on text #keyPressEvent $ \event -> do
@@ -306,7 +306,7 @@ build themer key savedChats = do
            then do
              composing <- #imContextFilterKeypress text event
              unless composing $ readIORef (worker app) >>= \running ->
-               if running == Nothing then submit app else hold app
+               if isNothing running then submit app else hold app
              pure True
            else pure False
   _ <- on win #keyPressEvent $ shortcut app
@@ -329,18 +329,18 @@ shortcut app event = do
       ctrl = control && not shift
       done act = act >> pure True
   case pressed of
-    Gdk.KEY_n | control && shift -> done $ when (running == Nothing) (startTemporary app)
-    Gdk.KEY_n | ctrl -> done $ when (running == Nothing) (startNew app)
+    Gdk.KEY_n | control && shift -> done $ when (isNothing running) (startTemporary app)
+    Gdk.KEY_n | ctrl -> done $ when (isNothing running) (startNew app)
     Gdk.KEY_k | ctrl -> done $ showBar app True >> #grabFocus (search app)
     Gdk.KEY_b | ctrl -> done $ get (sidebar app) #visible >>= showBar app . not
     k | control, k `elem` [Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add] -> done $ textSize app 1
       | control, k `elem` [Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract] -> done $ textSize app (-1)
       | control, k `elem` [Gdk.KEY_0, Gdk.KEY_KP_0] -> done $ textSize app 0
     Gdk.KEY_Escape
-      | running /= Nothing -> done $ stop app
+      | isJust running -> done $ stop app
       | Listening _ <- spoken -> done $ forget app
       | isJust reading -> done $ hush app
-      | edit /= Nothing -> done $ cancelEdit app
+      | isJust edit -> done $ cancelEdit app
     _ -> pure False
 
 showBar :: App -> Bool -> IO ()
@@ -351,5 +351,4 @@ showBar app yes = do
 stop :: App -> IO ()
 stop app = do
   writeIORef (hurried (queue app)) False  -- a plain stop sends nothing
-  readIORef (worker app) >>= mapM_ (\t ->
-    void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread
+  readIORef (worker app) >>= mapM_ (forkIO . killThread)  -- killThread can block, so not on the GTK thread

@@ -6,6 +6,7 @@ module Main (main) where
 
 import Control.Exception
 import Control.Monad
+import Data.Maybe (catMaybes)
 import qualified Data.Text as T
 import System.Directory
 import System.Exit
@@ -82,7 +83,7 @@ main = findSandbox >>= \case
                  else Just ("the network filter let through the wrong things: " ++ T.unpack online) ])
 
     removePathForcibly base
-    let bad = [ why | Just why <- checks ++ networkChecks ]
+    let bad = catMaybes (checks ++ networkChecks)
     mapM_ putStrLn bad
     unless (null bad) exitFailure
     putStrLn "Sandbox checks passed."

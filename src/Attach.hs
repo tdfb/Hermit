@@ -11,6 +11,7 @@ import Control.Monad
 import qualified Data.ByteString as B
 import Data.GI.Base
 import Data.IORef
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
@@ -143,7 +144,7 @@ readText room path = handle (\(_ :: IOException) -> pure (Left "couldn't be read
                 <> T.pack (show (maxMessageBytes `div` 1024)) <> " KB.")
       | B.elem 0 bytes -> Left "isn't a text file."
       | otherwise -> either (const (Left "isn't a UTF-8 text file.")) (Right . unmarked) (decodeUtf8' bytes)
-  where unmarked t = maybe t id (T.stripPrefix "\xFEFF" t)  -- byte order mark
+  where unmarked t = fromMaybe t (T.stripPrefix "\xFEFF" t)  -- byte order mark
 
 -- | A chat's title: what you typed, leaving dropped files out. A message that
 -- is only files is named after them.

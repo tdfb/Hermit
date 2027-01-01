@@ -68,7 +68,7 @@ main = do
   Gtk.settingsGetDefault >>= mapM_ (\s -> set s [#gtkLabelSelectOnFocus := False])
   themer <- newThemer
   loadTheme >>= applyTheme themer
-  openKey >>= \result -> case result of
+  openKey >>= \case
     Left problem -> alert problem
     Right key -> do
       old <- hasPassphraseVault

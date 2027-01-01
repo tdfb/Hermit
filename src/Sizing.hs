@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels #-}
 
 -- | Text size and window size, both kept for the next launch.
 module Sizing (newTextSizer, rememberSize) where
@@ -21,7 +21,7 @@ sizes = [80, 90, 100, 110, 125, 150, 175, 200]
 -- | Apply the saved text size. The function returned makes it larger (1),
 -- smaller (-1) or normal again (0).
 newTextSizer :: IO (Int -> IO ())
-newTextSizer = Gtk.settingsGetDefault >>= \found -> case found of
+newTextSizer = Gtk.settingsGetDefault >>= \case
   Nothing -> pure (\_ -> pure ())
   Just settings -> do
     dpi <- get settings #gtkXftDpi

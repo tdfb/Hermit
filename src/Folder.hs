@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP, OverloadedStrings, ScopedTypeVariables, MultiWayIf #-}
+{-# LANGUAGE LambdaCase, CPP, OverloadedStrings, ScopedTypeVariables, MultiWayIf #-}
 
 -- | The folders attached to a chat, and Hermit's own tools for them. The model
 -- can list, search and read them, and change files in the ones marked "read and
@@ -129,6 +129,7 @@ hidden = ("." `isPrefixOf`)
 
 -- | Which folder a path is in, and its parts below that folder. A path starts
 -- with the folder's name; with only one folder the name may be left out.
+{- HLINT ignore locate "Eta reduce" -}  -- odd' does more on Windows
 locate :: [Attached] -> Text -> Either Text (FilePath, Attached, [FilePath])
 locate folders given
   | isAbsolute wanted || hasDrive wanted || any odd' parts =
@@ -177,7 +178,7 @@ listFolder :: [Attached] -> Text -> IO (Either Text Text)
 listFolder folders under
   | T.null (T.strip under) || T.strip under == ".", length folders > 1 =
       pure (Right (T.unlines [ T.pack name <> "/" | (name, _) <- labels folders ]))
-  | otherwise = resolve folders under >>= \found -> case found of
+  | otherwise = resolve folders under >>= \case
       Left why -> pure (Left why)
       Right start -> do
         there <- doesDirectoryExist start
@@ -228,13 +229,13 @@ allFiles folders = do
 -- | Files whose path matches a pattern: * and ? within a name, ** across
 -- folders, {a,b} for either. A pattern without "/" matches names anywhere.
 globSearch :: [Attached] -> Text -> IO (Either Text Text)
-globSearch folders pattern
-  | T.null (T.strip pattern) = pure (Left "The call needs a 'pattern' argument.")
+globSearch folders sought
+  | T.null (T.strip sought) = pure (Left "The call needs a 'pattern' argument.")
   -- each star multiplies the work of matching
-  | T.length pattern > 200 || T.count "*" pattern > 8 = pure (Left "That pattern is too long.")
+  | T.length sought > 200 || T.count "*" sought > 8 = pure (Left "That pattern is too long.")
   | otherwise = do
       (files, more) <- allFiles folders
-      let wanted = T.unpack (T.strip pattern)
+      let wanted = T.unpack (T.strip sought)
           options = expand wanted
           matches name =
             let parts = splitOn '/' (T.unpack name)
@@ -274,11 +275,11 @@ uncons' (x : xs) = Just (x, xs)
 
 -- | Lines matching a regular expression, in text files under 'under' (or all).
 grepSearch :: [Attached] -> Text -> Text -> IO (Either Text Text)
-grepSearch folders pattern under
-  | T.null pattern = pure (Left "The call needs a 'pattern' argument.")
+grepSearch folders sought under
+  | T.null sought = pure (Left "The call needs a 'pattern' argument.")
   -- counted repetition inside counted repetition can use up all the memory
-  | T.length pattern > 300 || T.count "{" pattern > 1 = pure (Left "That pattern is too long or complex.")
-  | otherwise = case makeRegexOptsM defaultCompOpt { multiline = True } defaultExecOpt (T.unpack pattern) of
+  | T.length sought > 300 || T.count "{" sought > 1 = pure (Left "That pattern is too long or complex.")
+  | otherwise = case makeRegexOptsM defaultCompOpt { multiline = True } defaultExecOpt (T.unpack sought) of
       Nothing -> pure (Left "That isn't a regular expression Hermit can use (POSIX extended).")
       Just regex -> do
         (files, more) <- allFiles folders
@@ -318,7 +319,7 @@ readPart :: [Attached] -> Text -> Int -> IO (Either Text Text)
 readPart = readPartUpTo partBytes
 
 readPartUpTo :: Int -> [Attached] -> Text -> Int -> IO (Either Text Text)
-readPartUpTo most folders name from = resolve folders name >>= \found -> case found of
+readPartUpTo most folders name from = resolve folders name >>= \case
   Left why -> pure (Left why)
   Right path -> fmap part <$> textOf maxFileBytes path
   where
@@ -386,10 +387,10 @@ target folders given = case locate folders given of
   where
     -- a broken link counts as there
     exists p = handle (\(_ :: IOException) -> pure False) $
-      (pathIsSymbolicLink p >>= \l -> if l then pure True else (||) <$> doesFileExist p <*> doesDirectoryExist p)
+      pathIsSymbolicLink p >>= \l -> if l then pure True else (||) <$> doesFileExist p <*> doesDirectoryExist p
 
 planChange :: [Attached] -> Change -> IO (Either Text Plan)
-planChange folders change = target folders path >>= \found -> case found of
+planChange folders change = target folders path >>= \case
   Left why -> pure (Left why)
   Right (name, file, there) -> do
     old <- if there then fmap Just <$> textOf maxChangeBytes file else pure (Right Nothing)
@@ -426,7 +427,7 @@ planChange folders change = target folders path >>= \found -> case found of
 
 -- | Make a planned change, unless the file is no longer what it was planned on.
 applyPlan :: [Attached] -> Plan -> IO (Either Text ())
-applyPlan folders plan = target folders (planName plan) >>= \found -> case found of
+applyPlan folders plan = target folders (planName plan) >>= \case
   Left why -> pure (Left why)
   Right (_, file, there)
     | file /= planFile plan -> pure changed

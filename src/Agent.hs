@@ -283,7 +283,7 @@ runTurn local web hooks port model thinking given before past text = do
             body = object $
               chatRequest model how setup (if useTools then tools else []) offer msgs
         onStatus hooks "Waiting for the model…"
-        answer <- streamChat local port body $ \event -> case event of
+        answer <- streamChat local port body $ \case
           Thinking t -> onStatus hooks "" >> onThought hooks t
           Chunk c -> onStatus hooks "" >> onText hooks c
         case answer of

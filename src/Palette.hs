@@ -12,6 +12,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (digitToInt, intToDigit, isHexDigit, isSpace)
 import Data.Foldable (toList)
+import Control.Applicative ((<|>))
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -111,7 +112,7 @@ fromHermit bases top colors = do
                (lookup "bg" entries)
   under <- maybe (Left "it needs a \"bg\" colour, or a \"base\" theme") Right back
   let mine = [ (key, over under c) | (key, c) <- entries ]
-      given key = maybe (lookup key start) Just (lookup key mine)
+      given key = lookup key mine <|> lookup key start
   ink <- maybe (Left "it needs an \"fg\" colour, or a \"base\" theme") Right (given "fg")
   pure (complete under ink given)
   where
@@ -147,8 +148,8 @@ fromVsCode top colors = do
         "muted" -> first ["descriptionForeground"]
         "border" -> first ["panel.border", "input.border", "input.background", "editorGroup.border"]
         "accent" -> first ["focusBorder", "button.background"]
-        "model" -> maybe (first ["textLink.foreground"]) Just (token "entity.name.function")
-        "notes" -> maybe (first ["editorWarning.foreground"]) Just (token "variable.parameter")
+        "model" -> token "entity.name.function" <|> first ["textLink.foreground"]
+        "notes" -> token "variable.parameter" <|> first ["editorWarning.foreground"]
         _ -> Nothing
   pure (complete back ink given)
 

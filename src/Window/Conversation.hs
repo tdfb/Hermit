@@ -68,7 +68,7 @@ offerActions app = do
     again <- smallButton "view-refresh-symbolic" "Try again (replaces this reply)" (retry app)
     under <- readIORef (userRow app)
     forM_ under $ \box -> #packStart box edit False False 0
-    place <- readIORef (replyRow app) >>= \found -> case found of
+    place <- readIORef (replyRow app) >>= \case
       Just box -> pure box
       Nothing -> do  -- it failed or was stopped before any reply
         box <- hbox 0
@@ -170,7 +170,7 @@ hurry app = do
     writeIORef (hurried q) True
     between <- readIORef (tooling q)
     if between then showQueued q
-      else readIORef (worker app) >>= mapM_ (void . forkIO . killThread)
+      else readIORef (worker app) >>= mapM_ (forkIO . killThread)
 
 -- | Between two steps of a reply: the held message, if you asked for it to go
 -- now, shown where it joins the chat. 'at' is its place in the history.
@@ -285,7 +285,7 @@ sendMessage app port model old text = do
           -- close the bubble, so that a later stop keeps only what follows
         , onTools = \yes -> ui (sealReply app >> writeIORef (tooling q) yes)
         , onProgress = \msgs short -> writeIORef sofar (Just (msgs, short))
-        , interject = \at -> onUi (handIn app at)
+        , interject = onUi . handIn app
         , ticked = lookup (chatId old) <$> readIORef (roomChoices app)
         , onFull = \used size reads' -> do
             again <- isJust . lookup (chatId old) <$> readIORef (roomChoices app)

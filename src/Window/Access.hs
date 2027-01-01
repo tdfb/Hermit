@@ -74,7 +74,7 @@ chooseFolder app = do
   chosen <- if answer == fromIntegral (fromEnum Gtk.ResponseTypeAccept)
               then Gtk.fileChooserGetFilename dialog else pure Nothing
   Gtk.nativeDialogDestroy dialog
-  forM_ chosen $ \path -> checkFolder path >>= \checked -> case checked of
+  forM_ chosen $ checkFolder >=> \case
     Left why -> #setText (status app) why
     Right real -> do
       c <- readIORef (current app)
@@ -94,7 +94,7 @@ toggleWrite app a = do
 setFolders :: App -> [Attached] -> IO ()
 setFolders app new' = do
   c <- readIORef (current app)
-  let gone = any (`notElem` map attachedPath new') (map attachedPath (chatFolders c))
+  let gone = any (\a -> attachedPath a `notElem` map attachedPath new') (chatFolders c)
       history = if gone then forgetSummary (forgetFolder (chatHistory c)) else chatHistory c
   changeChat app c { chatFolders = new', chatHistory = history }
 
@@ -106,7 +106,7 @@ setCommands app yes = do
 changeChat :: App -> Chat -> IO ()
 changeChat app changed = do
   running <- readIORef (worker app)
-  when (running == Nothing) $ do
+  when (isNothing running) $ do
     -- what you allowed was for the chat as it was
     granted app (chatId changed) >>= \allowed' -> writeIORef allowed' []
     writeIORef (measured app) ("", 0)  -- the server's count no longer applies

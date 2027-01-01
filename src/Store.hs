@@ -178,7 +178,7 @@ rewind c = case break isUser (reverse (chatLog c)) of
         | field "content" asked == Just text
         , any isReply after, not (any failed after) -> reverse earlier
       _ -> chatHistory c
-    isReply (Reply _ _ _) = True
+    isReply Reply {} = True
     isReply _ = False
     failed (Note n) = any (`T.isPrefixOf` n) ["Stopped.", "Error:", "Server error:"]
     failed _ = False
