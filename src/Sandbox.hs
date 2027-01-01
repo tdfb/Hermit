@@ -70,6 +70,8 @@ arguments c = do
     ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
     ++ (if networked c then ["--share-net", "--seccomp", "3"] else [])
     ++ ["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"] ++ links
+    -- Ubuntu's GHC keeps its list of packages here, outside /usr
+    ++ ["--ro-bind-try", "/var/lib/ghc", "/var/lib/ghc"]
     ++ ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/tmp/home"]
     -- where /etc/resolv.conf points on Ubuntu
     ++ (if networked c then ["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"] else [])
