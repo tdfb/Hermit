@@ -1,16 +1,19 @@
 {-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 
--- | Every network connection the app makes is in this file. There are two kinds:
+-- | Every network connection the app itself makes is in this file. (Commands
+-- you let the model run are separate: see Sandbox.) There are three kinds:
 --
 --   1. The model server, always on 127.0.0.1.
---   2. 'fetchUrl', which Main only calls after you click "Allow once".
+--   2. The search program (SearXNG), also on 127.0.0.1. It passes what it is
+--      asked on to public search engines, so the app asks you first.
+--   3. 'fetchUrl', to the internet, only with your permission.
 --
--- Neither one uses proxy environment variables or follows redirects.
+-- None of them uses proxy environment variables or follows redirects.
 module Net
   ( newLocal, newWeb
   , listModels, contextLength, modelFolder, streamChat, Event (..), Reply (..), ToolCall (..)
   , Reasoning (..), reasoningLevels, reasoningFields
-  , parseWebUrl, showUrl, urlHost, fetchUrl, searchAvailable, searchWeb
+  , parseWebUrl, showUrl, urlHost, fetchUrl, stripHtml, searchAvailable, searchWeb
   ) where
 
 import Control.Applicative ((<|>))
@@ -21,13 +24,14 @@ import Data.Aeson.Types (Pair, Parser, parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlpha, toLower)
+import Data.Char (chr, isAlpha, toLower)
 import Data.List (elemIndex, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
+import qualified Data.Text.Read as TR
 import Network.HTTP.Client
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types (statusCode)
@@ -238,7 +242,10 @@ streamChat mgr port body emit = do
                  , requestBody = RequestBodyLBS (encode body) }
   withResponse req mgr $ \res ->
     if statusCode (responseStatus res) /= 200
-      then Left . utf8 . BL.toStrict <$> brReadSome (responseBody res) 2000
+      then do
+        said <- utf8 . BL.toStrict <$> brReadSome (responseBody res) 2000
+        -- some errors come with no text at all, so give at least the number
+        pure (Left (if T.null (T.strip said) then "HTTP " <> T.pack (show (statusCode (responseStatus res))) else said))
       else go (responseBody res) "" [] [] Nothing False
   where
     -- texts and calls are accumulated newest first
@@ -296,7 +303,7 @@ fetchUrl :: Manager -> URI -> IO Text
 fetchUrl mgr uri = handle (\(e :: HttpException) -> pure ("Request failed: " <> brief e)) $ do
   base <- requestFromURI uri
   let req = base { redirectCount = 0, cookieJar = Nothing
-                 , requestHeaders = [("User-Agent", "hermit/0.5")] }
+                 , requestHeaders = [("User-Agent", "hermit")] }
   result <- timeout 30000000 $ withResponse req mgr $ \res -> do
     let code = statusCode (responseStatus res)
         header n = utf8 <$> lookup n (responseHeaders res)
@@ -308,10 +315,12 @@ fetchUrl mgr uri = handle (\(e :: HttpException) -> pure ("Request failed: " <> 
       _ | not (any (`T.isInfixOf` kind) ["text/", "json", "xml"]) ->
             pure ("HTTP " <> tshow code <> ": not a text page (" <> kind <> ").")
         | otherwise -> do
-            bytes <- brReadSome (responseBody res) 500000
+            let most = 500000
+            bytes <- brReadSome (responseBody res) most
             let raw = utf8 (BL.toStrict bytes)
                 text = if "html" `T.isInfixOf` kind then stripHtml raw else raw
-                cut = if T.length text > 8000 then "\n[cut off here]" else ""
+                -- either we stopped reading, or the text is too long to pass on
+                cut = if BL.length bytes >= fromIntegral most || T.length text > 8000 then "\n[cut off here]" else ""
             pure ("HTTP " <> tshow code <> "\n" <> T.take 8000 text <> cut)
   pure (fromMaybe "Request timed out after 30 seconds." result)
   where
@@ -376,5 +385,25 @@ stripHtml = squash . go
            then rest else closing end (T.drop 2 rest)
     squash = T.unlines . filter (not . T.null) . map (T.unwords . T.words) . T.lines
            . entities
-    entities = T.replace "&amp;" "&" . T.replace "&lt;" "<" . T.replace "&gt;" ">"
-             . T.replace "&quot;" "\"" . T.replace "&#39;" "'" . T.replace "&nbsp;" " "
+    -- One pass, so what one entity turns into is never read as part of another.
+    entities t = case T.splitOn "&" t of
+      first : rest -> T.concat (first : map entity rest)
+      [] -> t
+    entity piece = case T.breakOn ";" piece of
+      (name, after)
+        | not (T.null after), T.length name <= 8, Just c <- character name -> T.cons c (T.drop 1 after)
+      _ -> "&" <> piece
+    character name = case name of
+      "amp" -> Just '&'
+      "lt" -> Just '<'
+      "gt" -> Just '>'
+      "quot" -> Just '"'
+      "apos" -> Just '\''
+      "nbsp" -> Just ' '
+      _ | Just hex <- T.stripPrefix "#x" name <|> T.stripPrefix "#X" name -> numbered TR.hexadecimal hex
+        | Just digits <- T.stripPrefix "#" name -> numbered TR.decimal digits
+        | otherwise -> Nothing
+    numbered :: TR.Reader Int -> Text -> Maybe Char
+    numbered reader digits = case reader digits of
+      Right (n, left) | T.null left, n > 0, n <= 0x10FFFF -> Just (chr n)
+      _ -> Nothing

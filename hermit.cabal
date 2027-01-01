@@ -70,3 +70,12 @@ test-suite names
   default-language: GHC2021
   ghc-options:      -Wall
   build-depends:    base, text
+
+test-suite web
+  type:             exitcode-stdio-1.0
+  main-is:          WebTest.hs
+  hs-source-dirs:   test src
+  other-modules:    Net
+  default-language: GHC2021
+  ghc-options:      -Wall
+  build-depends:    base, aeson, bytestring, http-client, http-client-tls, http-types, network-uri, text
