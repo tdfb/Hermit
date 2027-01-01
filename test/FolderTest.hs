@@ -32,7 +32,7 @@ main = do
   doesDirectoryExist base >>= (`when` removePathForcibly base)
   forM_ [top </> "src", top </> ".git", other, outside] (createDirectoryIfMissing True)
   writeFile (outside </> "secret.txt") "SECRET"
-  writeFile (top </> "src" </> "main.py") "INSIDE\nprint(1)\nprint(1)\n"
+  B.writeFile (top </> "src" </> "main.py") "INSIDE\nprint(1)\nprint(1)\n"
   writeFile (other </> "todo.md") "buy milk\n"
   -- as bytes: on Windows, writeFile would add a second CR
   B.writeFile (top </> "crlf.txt") "one\r\ntwo\r\n"
@@ -99,7 +99,7 @@ main = do
   createdText <- B.readFile (top </> "new" </> "deep" </> "file.txt")
   -- the file changes while you are being asked
   stale <- planChange two (Rewrite "project/new/deep/file.txt" "mine\n")
-  writeFile (top </> "new" </> "deep" </> "file.txt") "someone else's\n"
+  B.writeFile (top </> "new" </> "deep" </> "file.txt") "someone else's\n"
   staleResult <- either (pure . Left) (applyPlan two) stale
   staleText <- B.readFile (top </> "new" </> "deep" </> "file.txt")
 
