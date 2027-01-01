@@ -1,9 +1,15 @@
 # Uses Ubuntu's GHC and Haskell packages: no cabal, stack or Hackage downloads.
 GHC ?= /usr/bin/ghc
+GHC_PKG ?= $(GHC)-pkg
+
+# Ubuntu 26.04 also has crypton, a copy of cryptonite with the same module
+# names, installed along with the HTTP libraries. GHC needs to be told which.
+installed = $(shell $(GHC_PKG) list --simple-output $(1) 2>/dev/null)
+CRYPTO = $(if $(and $(call installed,crypton),$(call installed,cryptonite)),-hide-package cryptonite)
 
 build/hermit: $(wildcard src/*.hs) src/keyring.c
 	mkdir -p build
-	$(GHC) -O2 -threaded -split-sections -optl-s '-optl-Wl,-rpath,$$ORIGIN/../lib' \
+	$(GHC) $(CRYPTO) -O2 -threaded -split-sections -optl-s '-optl-Wl,-rpath,$$ORIGIN/../lib' \
 	  -Wall -isrc -outputdir build -o $@ src/Main.hs src/keyring.c \
 	  $(addprefix -optc,$(shell pkg-config --cflags libsecret-1)) -lsecret-1 -lglib-2.0
 
