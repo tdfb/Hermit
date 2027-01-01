@@ -105,7 +105,9 @@ systemPrompt s tools = object
     -- every tool but these works on the folders, so needs to know them
     usesFolders = any ((`notElem` ["fetch_url_content", "search_web", "read_skill"]) . toolName) tools
     attached
-      | null (folders s) || not usesFolders = ""
+      -- without this, some models go looking for a project that isn't there
+      | null (folders s) = "No folder is attached to this chat: of the user's files you have only what is in the messages, so don't go looking for others."
+      | not usesFolders = ""
       | otherwise = "The user has attached these folders to this chat. Tool paths start with the folder's name.\n"
           <> T.intercalate "\n"
                [ "- " <> T.pack name <> " (" <> (if writable a then "read and write" else "read-only")
