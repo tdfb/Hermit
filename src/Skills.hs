@@ -8,7 +8,7 @@ import Control.Exception (IOException, handle)
 import Control.Monad
 import qualified Data.ByteString as B
 import Data.List (sort)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8With)
@@ -44,7 +44,7 @@ listSkills dir = handle (\(_ :: IOException) -> pure []) $ do
       let ls = map T.strip (T.lines text)
           named = [ T.strip d | l <- take 10 ls, Just d <- [T.stripPrefix "description:" l] ]
           plain = [ l | l <- ls, not (T.null l), l /= "---", not ("#" `T.isPrefixOf` l), not ("name:" `T.isPrefixOf` l) ]
-      in T.take 200 (head (named ++ plain ++ [""]))
+      in T.take 200 (fromMaybe "" (listToMaybe (named ++ plain)))
 
 readSkill :: Skill -> IO Text
 readSkill = contents . skillFile

@@ -20,7 +20,7 @@ import qualified Data.ByteString as B
 #ifdef mingw32_HOST_OS
 import Data.Char (toLower, toUpper)
 #endif
-import Data.List (intercalate, isPrefixOf, sort)
+import Data.List (find, intercalate, isPrefixOf, sort)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -57,7 +57,7 @@ labels = go []
     go _ [] = []
     go taken (a : rest) =
       let base = takeFileName (dropTrailingPathSeparator (attachedPath a))
-          name = head [ n | n <- base : [ base <> "-" <> show i | i <- [2 :: Int ..] ], n `notElem` taken ]
+          name = fromMaybe base (find (`notElem` taken) (base : [ base <> "-" <> show i | i <- [2 :: Int ..] ]))
       in (name, a) : go (name : taken) rest
 
 isFile :: FilePath -> IO Bool
@@ -361,7 +361,7 @@ target folders given = case locate folders given of
     | null parts -> pure (Left "That is the folder itself, not a file.")
     | otherwise -> handle (\(_ :: IOException) -> pure (Left "That file can't be used.")) $ do
         top <- canonicalizePath (attachedPath a)
-        let name = head [ n | (n, b) <- labels folders, b == a ]
+        let name = maybe "" fst (find ((== a) . snd) (labels folders))
             shown = T.pack (intercalate "/" (name : parts))
             walkDown here (part : rest) = do
               let next = here </> part

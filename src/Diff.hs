@@ -30,14 +30,18 @@ middle old new
     table = foldr row [replicate (length new + 1) (0 :: Int)] old
     row a rows@(below : _) = scanRow a new below : rows
     row _ [] = []
-    scanRow a (b : bs) (diagonal : down) =
+    -- one row from the row below it
+    scanRow a (b : bs) (under : down@(diagonal : _)) =
       let rest = scanRow a bs down
-          best = if a == b then 1 + head down else max (head down) (head rest)
-      in diagonal `seq` best : rest
+          across = case rest of
+            (n : _) -> n
+            [] -> 0
+          best = if a == b then 1 + diagonal else max under across
+      in under `seq` best : rest
     scanRow _ _ _ = [0]
-    follow (a : as) (b : bs) here@((_ : right) : below@((down : diagonal) : _))
+    follow (a : as) (b : bs) here@((_ : across : _) : below@((down : diagonal) : _))
       | a == b = Same a : follow as bs (diagonal : map (drop 1) (drop 1 below))
-      | down >= head right = Gone a : follow as (b : bs) below
+      | down >= across = Gone a : follow as (b : bs) below
       | otherwise = New b : follow (a : as) bs (map (drop 1) here)
     follow as bs _ = map Gone as ++ map New bs
 

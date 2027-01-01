@@ -9,6 +9,7 @@ import Control.Monad
 import Data.Aeson (object, (.=), Value)
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
+import Data.List (isSubsequenceOf, subsequences)
 import qualified Data.Text as T
 import System.Directory
 import System.Exit
@@ -167,7 +168,20 @@ main = do
             (all (\t -> not (online t) || modeOf [(toolName t, Automatic)] t == AskFirst) allTools)
         , expect "settings weren't read back" (readModes (writeModes [("ls", Excluded)]) == [("ls", Excluded)])
         ]
-      bad = [ why | Just why <- readable ++ written ++ checks ]
+      -- every pair of short files: the diff must turn one into the other, and
+      -- change no more lines than it has to
+      short = concatMap (\n -> replicateM n ["a", "b", "c"]) [0 .. 4 :: Int]
+      common xs ys = maximum [ length s | s <- subsequences xs, s `isSubsequenceOf` ys ]
+      faithful old new =
+        let (a, b) = (T.unlines old, T.unlines new)
+            shown = T.lines (diff a b)
+            side marks = [ T.drop 2 l | l <- shown, T.take 2 l `elem` marks ]
+            kept' = common old new
+        in counts a b == (length new - kept', length old - kept')
+           && (old == new || (side ["  ", "- "] == old && side ["  ", "+ "] == new))
+      wrong = [ (old, new) | old <- short, new <- short, not (faithful old new) ]
+      bad = [ why | Just why <- readable ++ written ++ checks
+                    ++ [ expect ("the diff is wrong for " ++ show (take 3 wrong)) (null wrong) ] ]
   removePathForcibly base
   mapM_ putStrLn bad
   unless (null bad) exitFailure
