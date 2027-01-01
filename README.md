@@ -55,6 +55,7 @@ Needs Ubuntu 24.04 or newer on x86_64.
 
 ```sh
 make deps       # once: compiler and libraries from Ubuntu's repositories
+make dev        # quick unoptimised build for working on the code: build/dev/hermit
 make appimage   # creates dist/Hermit-x86_64.AppImage
 make test       # checks folder and sandbox limits, theme files, model names, web pages and speech text
 ```
