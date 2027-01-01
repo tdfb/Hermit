@@ -1,4 +1,4 @@
-{-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
 
 -- | What the window knows: its widgets and its state, shared by the modules beside this one.
 module Window.State (App (..), Hearing (..), Live (..), Queue (..), hbox, vbox, store, commit, relist) where

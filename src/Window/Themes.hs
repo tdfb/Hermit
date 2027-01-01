@@ -38,7 +38,7 @@ themePicker themer box win say = do
         previous <- readIORef shown
         case chosen of
           Nothing -> fill previous
-          Just path -> addTheme themer path >>= \result -> case result of
+          Just path -> addTheme themer path >>= \case
             Left problem -> say ("That theme wasn't added: " <> problem <> ".") >> fill previous
             Right name -> say "" >> fill name
   _ <- on box #changed $ #getActiveText box >>= mapM_ (\name ->

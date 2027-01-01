@@ -1,4 +1,4 @@
-{-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
 
 -- | Finding the model server and choosing a model.
 module Window.Models (discover, selected, showWelcome, titles, showLevels, showFolder, selectModelOf) where
@@ -31,7 +31,7 @@ discover :: App -> [Int] -> IO ()
 discover app ports = look False
   where
     look told = do
-      found <- concat <$> forM ports (\p -> map ((,) p) <$> listModels (local app) p)
+      found <- concat <$> forM ports (\p -> map (p,) <$> listModels (local app) p)
       if null found
         then do
           unless told $ ui $ #setText (status app) $

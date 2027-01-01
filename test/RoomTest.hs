@@ -4,6 +4,7 @@
 module Main (main) where
 
 import Control.Monad
+import Data.Maybe (catMaybes)
 import Data.Aeson
 import qualified Data.ByteString as B
 import Data.Text (Text)
@@ -31,7 +32,7 @@ main = do
       plain = recap False [] "the gist"
       filed = recap True ["a.hs, all of it"] "the gist"
       expect what ok = if ok then Nothing else Just what
-      failures = [ f | Just f <-
+      failures = catMaybes
         [ expect "an old result was kept" (dropped !! 2 /= chat !! 2 && droppable chat == 1)
         , expect "an unseen result or a message was dropped"
             (take 2 dropped == take 2 chat && drop 3 dropped == drop 3 chat)
@@ -65,7 +66,7 @@ main = do
         , expect "a summary without files was removed" (forgetSummary plain == plain)
         , expect "an overflow was not recognised"
             (isOverflow "the request exceeds the available context size" && not (isOverflow "model not found"))
-        ] ]
+        ]
   mapM_ putStrLn failures
   unless (null failures) exitFailure
   putStrLn "Room checks passed."

@@ -11,6 +11,7 @@ module Sandbox
 import Control.Concurrent
 import Control.Exception
 import Control.Monad
+import Data.Maybe (isNothing)
 import Data.Bits
 import qualified Data.ByteString as B
 import Data.ByteString.Builder
@@ -70,6 +71,8 @@ arguments c = do
     ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
     ++ (if networked c then ["--share-net", "--seccomp", "3"] else [])
     ++ ["--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"] ++ links
+    -- Ubuntu's GHC keeps its list of packages here, outside /usr
+    ++ ["--ro-bind-try", "/var/lib/ghc", "/var/lib/ghc"]
     ++ ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/tmp/home"]
     -- where /etc/resolv.conf points on Ubuntu
     ++ (if networked c then ["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"] else [])
@@ -120,7 +123,7 @@ runSandboxed (Sandbox bwrap) c = do
                        , total + B.length piece )
                 collect
         finished <- timeout (seconds c * 1000000) (collect >> waitForProcess handle')
-        when (finished == Nothing) (terminateProcess handle')
+        when (isNothing finished) (terminateProcess handle')
         (start, end, total) <- readMVar kept
         let dropped = total - B.length start - B.length end
             text = decode start

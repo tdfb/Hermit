@@ -1,4 +1,4 @@
-{-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | The ring that shows how much of the context is used.
 module Window.Usage (checkContext, measureContext) where

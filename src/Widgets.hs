@@ -18,9 +18,8 @@ import qualified GI.Gdk as Gdk
 import qualified GI.GLib as GLib
 import qualified GI.Gtk as Gtk
 import qualified GI.Pango as Pango
-import Agent (Answer (..), Ask (..))
+import Agent (Answer (..), Ask (..), maxReadBytes, maxWorkRounds)
 import Diff (visible)
-import Agent (maxReadBytes, maxWorkRounds)
 import Room (Choice (..), timesAllowed)
 import Tools
 import Vault
@@ -154,7 +153,7 @@ askTool parent ask = do
   open <- newIORef Nothing
   ui $ do
     (dialog, area, no) <- dialogWith parent (askTitle ask) "No" "Yes"
-    when (askAlways ask) $ () <$ #addButton dialog "Allow for the rest of this chat" 2
+    when (askAlways ask) $ void (#addButton dialog "Allow for the rest of this chat" 2)
     set dialog [#defaultWidth := 640]
     heading <- label (visible (askHeading ask))
     hint <- label (askHint ask)
@@ -189,7 +188,7 @@ askRoom parent again used size reads' = do
   open <- newIORef Nothing
   ui $ do
     (dialog, area, later) <- dialogWith parent "The context is nearly full" "Answer now" "Summarize"
-    when (reads' > 0) $ () <$ #addButton dialog "Drop old reads" 2
+    when (reads' > 0) $ void (#addButton dialog "Drop old reads" 2)
     heading <- label $ if used * 4 > size * 3
       then "About " <> T.pack (show used) <> " of " <> T.pack (show size) <> " tokens are used."
       else "The server says this chat no longer fits in its context."

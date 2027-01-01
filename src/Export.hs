@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | Saving one chat as a Markdown file, which is not encrypted.
 module Export (exportChat, toMarkdown) where

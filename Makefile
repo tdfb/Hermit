@@ -35,6 +35,8 @@ test:
 	build/test/names
 	$(GHC) -Wall -isrc -outputdir build/test/speechobj -o build/test/speech test/SpeechTest.hs
 	build/test/speech
+	$(GHC) -Wall -isrc -outputdir build/test/webobj -o build/test/web test/WebTest.hs
+	build/test/web
 	$(GHC) -Wall -isrc -outputdir build/test/sandboxobj -o build/test/sandbox-check test/SandboxTest.hs
 	build/test/sandbox-check
 

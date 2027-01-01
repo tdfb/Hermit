@@ -6,6 +6,7 @@ module Main (main) where
 
 import Control.Exception
 import Control.Monad
+import Data.Maybe (catMaybes)
 import qualified Data.Text as T
 import System.Directory
 import System.Exit
@@ -58,6 +59,9 @@ main = findSandbox >>= \case
       , says "could add a git hook" "echo x > .git/hooks/post-commit || echo refused" ("refused" `T.isInfixOf`)
       , says "could swap .git for another" "mv .git old && echo swapped || echo refused" (\out -> "refused" `T.isInfixOf` out && not ("swapped" `T.isInfixOf` out))
       , says "environment was passed in" "env" (\out -> not (any (`T.isInfixOf` out) ["DBUS", "XDG_RUNTIME", "DISPLAY", "SSH_"]))
+      , says "GHC couldn't find its packages"
+          "if command -v ghc-pkg >/dev/null; then ghc-pkg list --global >/dev/null && echo found; else echo found; fi"
+          (== "found\n")
       , says "long output wasn't cut" "seq 200000" (\out -> T.length out < 30000 && "left out" `T.isInfixOf` out && "200000" `T.isInfixOf` out)
       , run False 2 "echo before; setsid sleep 47.11 & sleep 20" >>= \case
           TimedOut out | "before" `T.isInfixOf` out -> pure Nothing
@@ -79,7 +83,7 @@ main = findSandbox >>= \case
                  else Just ("the network filter let through the wrong things: " ++ T.unpack online) ])
 
     removePathForcibly base
-    let bad = [ why | Just why <- checks ++ networkChecks ]
+    let bad = catMaybes (checks ++ networkChecks)
     mapM_ putStrLn bad
     unless (null bad) exitFailure
     putStrLn "Sandbox checks passed."

@@ -1,9 +1,10 @@
-{-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
 
 -- | The message box: its text, quoting a reply, and editing your last message.
 module Window.Composer (composed, setComposed, replyTo, startEdit, cancelEdit) where
 
 import Control.Monad
+import Data.Maybe (isNothing)
 import Data.IORef
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -34,9 +35,9 @@ startEdit :: App -> IO ()
 startEdit app = do
   c <- readIORef (current app)
   running <- readIORef (worker app)
-  forM_ (rewind c) $ \(_, text) -> when (running == Nothing) $ do
+  forM_ (rewind c) $ \(_, text) -> when (isNothing running) $ do
     already <- readIORef (editing app)
-    when (already == Nothing) $ composed app >>= writeIORef (editing app) . Just
+    when (isNothing already) $ composed app >>= writeIORef (editing app) . Just
     setComposed app text
     #setText (status app) "Editing your last message. Enter sends it and replaces what followed; Esc cancels."
     #grabFocus (input app)

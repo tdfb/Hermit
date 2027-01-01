@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
+{-# LANGUAGE LambdaCase, OverloadedStrings, ScopedTypeVariables #-}
 
 -- | The look of the window. Layout rules are shared; a theme only sets colours.
 -- To add a built-in theme, add a line to 'themes'. Added ones are kept as files
@@ -131,7 +131,7 @@ newThemer = do
         Gtk.cssProviderLoadFromData provider $ encodeUtf8 $ T.unlines $
           colours chosen ++ layout ++ maybe [] (const overrides) chosen
       names = (\mine -> map fst themes ++ [ n | (_, n, _) <- mine ]) <$> readIORef added
-      add path = readTheme path >>= \result -> case result of
+      add path = readTheme path >>= \case
         Left problem -> pure (Left problem)
         Right (given, palette) -> do
           let name = tidy (fromMaybe (T.pack (takeBaseName path)) given)

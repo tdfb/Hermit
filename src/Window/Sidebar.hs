@@ -1,4 +1,4 @@
-{-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
 
 -- | The list of saved chats, and moving between them.
 module Window.Sidebar (refreshList, startNew, startTemporary, openChat) where

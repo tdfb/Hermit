@@ -61,7 +61,7 @@ addUser column text = do
 
 userBubble :: Text -> IO Gtk.Widget
 userBubble text = case pieces text of
-  parts | any (not . isProse) parts -> do
+  parts | not (all isProse parts) -> do
     -- a full-width bubble, so code and quotes have room
     bubble <- new Gtk.Box [#orientation := Gtk.OrientationVertical, #spacing := 8, #marginStart := 80]
     styled "bubble" bubble

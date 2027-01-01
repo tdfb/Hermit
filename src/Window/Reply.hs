@@ -38,7 +38,7 @@ addEntry app entry = case entry of
 
 -- | The reply being streamed, starting one if needed.
 liveReply :: App -> Text -> IO Live
-liveReply app model = readIORef (live app) >>= \l -> case l of
+liveReply app model = readIORef (live app) >>= \case
   Just current' -> pure current'
   Nothing -> do
     modifyIORef (pending app) (Reply model "" "" :)
@@ -100,7 +100,7 @@ addNote app s = do
 -- | Move the pending reply into the chat and save it.
 finish :: App -> IO ()
 finish app = do
-  new' <- reverse <$> atomicModifyIORef' (pending app) (\es -> ([], es))
+  new' <- reverse <$> atomicModifyIORef' (pending app) ([],)
   unless (null new') $ do
     c <- readIORef (current app)
     commit app c { chatLog = chatLog c ++ new' }

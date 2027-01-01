@@ -56,7 +56,7 @@ Needs Ubuntu 24.04 or newer on x86_64.
 ```sh
 make deps       # once: compiler and libraries from Ubuntu's repositories
 make appimage   # creates dist/Hermit-x86_64.AppImage
-make test       # checks folder and sandbox limits, theme files, model names and speech text
+make test       # checks folder and sandbox limits, theme files, model names, web pages and speech text
 ```
 
 The first `make appimage` downloads the AppImage tool and runtime from GitHub
@@ -156,7 +156,9 @@ When the server says how long the model's context is, Hermit keeps to it:
   summary that failed or freed too little. The tick is forgotten when Hermit
   closes. A reply still ends after 25 rounds of tool calls or 200 KB read.
 - If a reply runs out of room, in the context or at the server's limit on reply
-  length, Hermit says so under it. A tool call cut off part way isn't run.
+  length, Hermit says so under it. A tool call cut off part way isn't run. If it
+  all went on thinking, with no answer, the same step is tried again with
+  thinking off, which then stays off for the rest of that reply.
 - Without the tick you're asked up to twice in a reply. Past either number the
   model is told to answer.
 
