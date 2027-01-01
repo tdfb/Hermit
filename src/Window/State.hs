@@ -16,6 +16,7 @@ import qualified GI.Gtk as Gtk
 import Network.HTTP.Client (Manager)
 
 import Net (Reasoning)
+import Room (Choice)
 import Sandbox
 import Speech
 import Store
@@ -79,6 +80,7 @@ data App = App
   , relister :: IORef (IO ())        -- redraws the list of chats
   , warmed :: IORef (String, UTCTime) -- what the server last read ahead, and when
   , queue :: Queue                    -- a message typed while a reply is coming
+  , roomChoices :: IORef [(Text, Choice)] -- per chat: what to do when the context fills
   }
 
 data Queue = Queue

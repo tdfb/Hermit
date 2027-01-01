@@ -146,9 +146,16 @@ When the server says how long the model's context is, Hermit keeps to it:
   - **Drop old reads:** what earlier tool calls brought back is replaced by a
     note, and the model can call them again.
   - **Summarize:** the model writes a summary and carries on from it. Details can
-    be lost or wrong.
+    be lost or wrong. It is asked with thinking off, so that the room goes to the
+    summary.
   - **Answer now:** it stops reading and replies with what it has.
 - It asks the same if the server refuses a request as too long.
+- Tick **Do this for the rest of this chat** and it does that by itself, up to
+  10 times in one reply. It asks again if it can't: nothing left to drop, or a
+  summary that failed or freed too little. The tick is forgotten when Hermit
+  closes. A reply still ends after 25 rounds of tool calls or 200 KB read.
+- Without the tick you're asked up to twice in a reply. Past either number the
+  model is told to answer.
 
 Your chat on screen stays complete; only what the model is sent changes. After
 either of the first two the server reads the shortened chat again, so expect a

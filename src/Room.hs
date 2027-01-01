@@ -3,7 +3,7 @@
 -- | Keeping a chat inside the model's context: how much one read may bring in,
 -- when to ask you, and what gets cut. No GTK or network here.
 module Room
-  ( Choice (..), cost, nearlyFull, readLimit, fit, droppable, dropOld, dropNew
+  ( Choice (..), timesAllowed, usable, cost, nearlyFull, readLimit, fit, droppable, dropOld, dropNew
   , summaryRequest, recap, forgetSummary, isOverflow
   ) where
 
@@ -18,6 +18,19 @@ import Data.Text.Encoding (encodeUtf8)
 -- | What to do when the context is nearly full.
 data Choice = DropReads | Summarize | AnswerNow
   deriving (Eq, Show)
+
+-- | How many times in one reply room is made, before the model is told to
+-- answer. More when you ticked a choice, as you aren't there to stop it.
+timesAllowed :: Bool -> Int
+timesAllowed ticked = if ticked then 10 else 2
+
+-- | Whether a ticked choice can be carried out, given how many reads can be
+-- dropped and whether the last summary failed or freed too little.
+usable :: Int -> Bool -> Choice -> Bool
+usable reads' stuck choice = case choice of
+  DropReads -> reads' > 0
+  Summarize -> not stuck
+  AnswerNow -> True
 
 -- | The tokens these messages take, roughly: four bytes to a token.
 cost :: [Value] -> Int

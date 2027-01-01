@@ -41,6 +41,10 @@ main = do
         , expect "a message added after the results hid them, or was lost"
             (let more = object ["role" .= ("user" :: T.Text), "content" .= ("and this" :: T.Text)]
              in dropNew (chat ++ [more]) == dropNew chat ++ [more])
+        , expect "a ticked choice doesn't get more goes" (timesAllowed True == 10 && timesAllowed False == 2)
+        , expect "an impossible ticked choice is not asked about"
+            (not (usable 0 False DropReads) && usable 2 False DropReads
+              && not (usable 2 True Summarize) && usable 0 False Summarize && usable 0 True AnswerNow)
         , expect "nearly full too soon or too late" (not (nearlyFull 1000 750) && nearlyFull 1000 751)
         , expect "one read may fill more than a quarter" (readLimit 16384 0 == 12288)
         , expect "reads don't shrink as the context fills"

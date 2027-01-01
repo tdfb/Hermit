@@ -252,7 +252,7 @@ build themer key savedChats = do
            <*> pure sandboxHere <*> pure run <*> newIORef False <*> newIORef []
            <*> pure spk <*> pure talkButton <*> newIORef Silent <*> newIORef Nothing
            <*> pure aloud <*> newIORef Nothing <*> newIORef (pure ()) <*> newIORef ("", UTCTime (toEnum 0) 0)
-           <*> pure (Queue held inHurry stepping showHeld)
+           <*> pure (Queue held inHurry stepping showHeld) <*> newIORef []
   writeIORef (relister app) (refreshList app)
 
   themePicker themer themeBox win (#setText info)
