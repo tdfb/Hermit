@@ -154,6 +154,8 @@ When the server says how long the model's context is, Hermit keeps to it:
   10 times in one reply. It asks again if it can't: nothing left to drop, or a
   summary that failed or freed too little. The tick is forgotten when Hermit
   closes. A reply still ends after 25 rounds of tool calls or 200 KB read.
+- If a reply runs out of room, in the context or at the server's limit on reply
+  length, Hermit says so under it. A tool call cut off part way isn't run.
 - Without the tick you're asked up to twice in a reply. Past either number the
   model is told to answer.
 

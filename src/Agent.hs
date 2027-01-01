@@ -241,10 +241,11 @@ runTurn local web hooks port model thinking given before past text = do
               answer <- streamChat local port body (\_ -> pure ())
               pure $ case answer of
                 Left err -> Left ("the server said " <> T.take 200 err)
-                Right (Net.Reply said calls _)
+                Right (Net.Reply said calls _ cut)
                   | summary <- T.strip (snd (splitThink said)), not (T.null summary) -> Right summary
+                  | cut -> Left "it ran out of room before writing any of it."
                   | not (null calls) -> Left "it called a tool instead."
-                  | otherwise -> Left "it wrote nothing, perhaps having used the room up thinking."
+                  | otherwise -> Left "it wrote nothing."
             -- thinking can use up what room is left, so first without it; then
             -- without tools to call; then as you set it, for a model that
             -- can't stop thinking
@@ -291,8 +292,11 @@ runTurn local web hooks port model thinking given before past text = do
                 if shorter /= msgs then loop useTools rounds shorter else do
                   onNote hooks (visible ("Server error: " <> T.take 500 err))
                   pure Nothing
-          Right (Net.Reply said calls prompt) -> do
+          Right (Net.Reply said asked' prompt cut) -> do
             writeIORef counted ((, length msgs) <$> prompt)
+            -- a call cut off part way is neither run nor kept in the history
+            let calls = if cut then filter (wholeArguments . callArgs) asked' else asked'
+            when cut $ onNote hooks (cutNote (not (T.null (T.strip (snd (splitThink said))))))
             if offer && not (null calls)
               then do
                 let asking = msgs ++ [assistant said calls]

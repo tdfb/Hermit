@@ -45,6 +45,9 @@ main = do
         , expect "an impossible ticked choice is not asked about"
             (not (usable 0 False DropReads) && usable 2 False DropReads
               && not (usable 2 True Summarize) && usable 0 False Summarize && usable 0 True AnswerNow)
+        , expect "a call cut off part way was taken for a whole one"
+            (wholeArguments "{\"path\": \"a\"}" && not (wholeArguments "{\"path\": \"a") && not (wholeArguments ""))
+        , expect "a cut reply with and without an answer read the same" (cutNote True /= cutNote False)
         , expect "nearly full too soon or too late" (not (nearlyFull 1000 750) && nearlyFull 1000 751)
         , expect "one read may fill more than a quarter" (readLimit 16384 0 == 12288)
         , expect "reads don't shrink as the context fills"

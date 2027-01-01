@@ -3,7 +3,7 @@
 -- | Keeping a chat inside the model's context: how much one read may bring in,
 -- when to ask you, and what gets cut. No GTK or network here.
 module Room
-  ( Choice (..), timesAllowed, usable, cost, nearlyFull, readLimit, fit, droppable, dropOld, dropNew
+  ( Choice (..), timesAllowed, usable, cutNote, wholeArguments, cost, nearlyFull, readLimit, fit, droppable, dropOld, dropNew
   , summaryRequest, recap, forgetSummary, isOverflow
   ) where
 
@@ -31,6 +31,20 @@ usable reads' stuck choice = case choice of
   DropReads -> reads' > 0
   Summarize -> not stuck
   AnswerNow -> True
+
+-- | What to tell you when a reply ran out of room. 'answered' says whether
+-- anything of an answer arrived.
+cutNote :: Bool -> Text
+cutNote answered =
+  (if answered then "The reply was cut off: the model ran out of room"
+   else "The model ran out of room before writing an answer")
+  <> " (its context, or the server's limit on reply length). A lower reasoning level or a new chat leaves more."
+
+-- | Whether a call's arguments arrived whole. A cut reply can end inside them.
+wholeArguments :: Text -> Bool
+wholeArguments args = case decodeStrict (encodeUtf8 args) of
+  Just (Object _) -> True
+  _ -> False
 
 -- | The tokens these messages take, roughly: four bytes to a token.
 cost :: [Value] -> Int
