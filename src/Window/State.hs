@@ -11,6 +11,7 @@ import Data.IORef
 import Data.Int (Int32)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Time
 import qualified GI.Gtk as Gtk
 import Network.HTTP.Client (Manager)
 
@@ -76,6 +77,7 @@ data App = App
   , readReplies :: Gtk.CheckButton
   , newest :: IORef (Maybe (Gtk.Button, IORef Text))     -- the last reply's "read aloud"
   , relister :: IORef (IO ())        -- redraws the list of chats
+  , warmed :: IORef (String, UTCTime) -- what the server last read ahead, and when
   }
 
 -- | Where a spoken message is.

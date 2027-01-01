@@ -23,6 +23,11 @@ image attachments.
   yes. No setting or "allow" button changes that.
 - A page is fetched with a plain GET with no cookies. Redirects are not
   followed: the model has to ask again for the new address.
+- When you start typing a chat's first message, Hermit already sends your model
+  server what goes before your words: its instructions, yours, the attached
+  folders' paths and the tool descriptions. A server like llama-server keeps what
+  it has read, so the reply starts sooner. What you are typing is not sent until
+  you send it.
 - Proxy environment variables are ignored.
 - Links in replies are shown as text and are not clickable. Images are never
   loaded. Nothing in a reply can make a request by itself.

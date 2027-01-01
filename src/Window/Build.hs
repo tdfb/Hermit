@@ -7,6 +7,7 @@ import Control.Concurrent
 import Control.Monad
 import Data.GI.Base
 import Data.IORef
+import Data.Time
 import Data.Int (Int32)
 import Data.Maybe (fromMaybe, isJust)
 import qualified GI.Gdk as Gdk
@@ -213,7 +214,7 @@ build themer key savedChats = do
            <*> pure attached <*> pure give
            <*> pure sandboxHere <*> pure run <*> newIORef False <*> newIORef []
            <*> pure spk <*> pure talkButton <*> newIORef Silent <*> newIORef Nothing
-           <*> pure aloud <*> newIORef Nothing <*> newIORef (pure ())
+           <*> pure aloud <*> newIORef Nothing <*> newIORef (pure ()) <*> newIORef ("", UTCTime (toEnum 0) 0)
   writeIORef (relister app) (refreshList app)
 
   themePicker themer themeBox win (#setText info)
@@ -253,6 +254,7 @@ build themer key savedChats = do
   _ <- on buffer #changed $ do
          #getCharCount buffer >>= \n -> set hint [#visible := n == 0]
          checkContext app
+         warm app
   _ <- on go #clicked $ readIORef (worker app) >>= \running -> case running of
          Just _ -> stop app
          Nothing -> submit app

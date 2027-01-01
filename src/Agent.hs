@@ -2,7 +2,7 @@
 
 -- | One message to the model, plus the tool rounds it leads to. No GTK here.
 -- This is where it is decided what may run and what you are asked first.
-module Agent (Hooks (..), Ask (..), Answer (..), Setup (..), runTurn) where
+module Agent (Hooks (..), Ask (..), Answer (..), Setup (..), runTurn, warmUp) where
 
 import Control.Monad
 import Data.Aeson
@@ -112,6 +112,29 @@ systemPrompt s tools = object
       | T.null (instructions s) = ""
       | otherwise = "The user's standing instructions:\n" <> instructions s
 
+-- | A request for a reply. 'warmUp' sends the same one with a stand-in for your
+-- message, and the server can only reuse it if the two are alike, so both are
+-- built here.
+chatRequest :: Text -> [Pair] -> Setup -> [Tool] -> Bool -> [Value] -> [Pair]
+chatRequest model thinking setup tools offer msgs =
+  [ "model" .= model, "stream" .= True
+  , "stream_options" .= object ["include_usage" .= True]
+  , "messages" .= (systemPrompt setup tools : msgs) ]
+  ++ thinking
+  ++ [ "tools" .= map spec tools | offer ]
+
+-- | Have the server read what comes before your words ahead of time, as
+-- llama-server keeps what it has read. What you are typing is not sent.
+warmUp :: Manager -> Int -> Text -> [Pair] -> Setup -> IO ()
+warmUp local port model thinking given = do
+  kept <- filterM stillAllowed (folders given)
+  let setup = given { folders = kept }
+      tools = filter (offered setup) allTools
+      standIn = object ["role" .= ("user" :: Text), "content" .= ("." :: Text)]
+      body = object $ chatRequest model thinking setup tools (not (null tools)) [standIn]
+               ++ [ "max_tokens" .= (1 :: Int) ]
+  void $ streamChat local port body (\_ -> pure ())
+
 -- | Returns the new history and the size of the last prompt in tokens, or
 -- Nothing if the server refused.
 runTurn :: Manager -> Manager -> Hooks -> Int -> Text -> [Pair] -> Setup
@@ -131,11 +154,7 @@ runTurn local web hooks port model thinking given past text = do
       loop useTools rounds msgs = do
         let offer = useTools && rounds < limit && not (null tools)
             body = object $
-              [ "model" .= model, "stream" .= True
-              , "stream_options" .= object ["include_usage" .= True]
-              , "messages" .= (systemPrompt setup (if useTools then tools else []) : msgs) ]
-              ++ thinking
-              ++ [ "tools" .= map spec tools | offer ]
+              chatRequest model thinking setup (if useTools then tools else []) offer msgs
         onStatus hooks "Waiting for the model…"
         answer <- streamChat local port body $ \event -> case event of
           Thinking t -> onStatus hooks "" >> onThought hooks t
