@@ -286,7 +286,13 @@ sendMessage app port model old text = do
         , onTools = \yes -> ui (sealReply app >> writeIORef (tooling q) yes)
         , onProgress = \msgs short -> writeIORef sofar (Just (msgs, short))
         , interject = \at -> onUi (handIn app at)
-        , onFull = askRoom (window app)
+        , ticked = lookup (chatId old) <$> readIORef (roomChoices app)
+        , onFull = \used size reads' -> do
+            again <- isJust . lookup (chatId old) <$> readIORef (roomChoices app)
+            (choice, keep) <- askRoom (window app) again used size reads'
+            when keep $ modifyIORef (roomChoices app) $ \known ->
+              (chatId old, choice) : filter ((/= chatId old) . fst) known
+            pure choice
         , askUser = askTool (window app)
         }
   thinking <- reasoning app port model

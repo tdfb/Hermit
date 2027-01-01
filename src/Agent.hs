@@ -2,7 +2,8 @@
 
 -- | One message to the model, plus the tool rounds it leads to. No GTK here.
 -- This is where it is decided what may run and what you are asked first.
-module Agent (Hooks (..), Ask (..), Answer (..), Setup (..), runTurn, warmUp) where
+module Agent (Hooks (..), Ask (..), Answer (..), Setup (..), runTurn, warmUp, maxReadBytes, maxWorkRounds
+  ) where
 
 import Control.Monad
 import Data.Aeson
@@ -43,6 +44,7 @@ data Hooks = Hooks
   , onTools :: Bool -> IO ()            -- tool calls are being run
   , onProgress :: [Value] -> Bool -> IO ()  -- the history so far, and whether summarized
   , interject :: Int -> IO (Maybe Text)  -- a message to add before the next step
+  , ticked :: IO (Maybe Choice)  -- ^ what you said to do for the rest of this chat
   , onFull :: Int -> Int -> Int -> IO Choice  -- tokens used, context size, reads that can go
   , askUser :: Ask -> IO Answer  -- ^ blocks until you answer
   }
@@ -128,6 +130,13 @@ chatRequest model thinking setup tools offer msgs =
   ++ thinking
   ++ [ "tools" .= map spec tools | offer ]
 
+-- | The same settings with thinking turned off. Each server reads its own field
+-- and ignores the other's.
+quiet :: [Pair] -> [Pair]
+quiet thinking
+  | any ((== "reasoning_effort") . fst) thinking = reasoningFields ViaEffort "off"
+  | otherwise = reasoningFields ViaTemplate "off"
+
 -- | Have the server read what comes before your words ahead of time, as
 -- llama-server keeps what it has read. What you are typing is not sent.
 warmUp :: Manager -> Int -> Text -> [Pair] -> Setup -> IO ()
@@ -156,6 +165,7 @@ runTurn local web hooks port model thinking given before past text = do
   known <- newIORef Nothing              -- the context's size, once the server says
   counted <- newIORef ((, length past) <$> before)  -- tokens, and the messages they cover
   asked <- newIORef (0 :: Int)
+  seen <- newIORef []                   -- the files read for this reply
   closing <- newIORef False              -- you chose to have it answer now
   summarized <- newIORef False
   asking' <- newIORef text              -- what you asked, with anything added since
@@ -163,7 +173,7 @@ runTurn local web hooks port model thinking given before past text = do
       progress msgs = readIORef summarized >>= onProgress hooks msgs
       tools = filter (offered setup) allTools
       limit = if null (folders setup) && not (commands setup) then maxChatRounds else maxWorkRounds
-      env = Env local web hooks setup counters (map toolName tools) most
+      env = Env local web hooks setup counters (map toolName tools) most seen
 
       contextSize = readIORef known >>= \case
         Nothing -> do
@@ -180,37 +190,46 @@ runTurn local web hooks port model thinking given before past text = do
           in pure (cost (systemPrompt setup sent : map spec sent ++ msgs))
 
       -- the messages to send, after asking you if they are about too many
-      makeRoom useTools overflowed msgs = do
+      makeRoom = room False
+      -- 'stuck': the last summary failed or freed too little
+      room stuck useTools overflowed msgs = do
         size <- contextSize
         done <- readIORef closing
         case size of
           Just most' | not done -> do
             n <- taken useTools msgs
             if not (overflowed || nearlyFull most' n) then pure msgs else do
-              times <- atomicModifyIORef' asked (\k -> (k + 1, k))
-              choice <- if times >= 3 then pure AnswerNow else do
-                onStatus hooks "Waiting for you…"
-                onFull hooks n most' (droppable msgs)
+              times <- atomicModifyIORef' asked (\k -> (k + 1, k + 1))
+              earlier <- ticked hooks
+              let spent = times > timesAllowed (isJust earlier)
+              choice <- if spent then pure AnswerNow else case earlier of
+                Just c | usable (droppable msgs) stuck c -> pure c
+                _ -> do
+                  onStatus hooks "Waiting for you…"
+                  onFull hooks n most' (droppable msgs)
               case choice of
                 AnswerNow -> do
                   writeIORef closing True
-                  onNote hooks "The context is nearly full, so the model was told to stop reading."
+                  onNote hooks $ if not spent then "The context is nearly full, so the model was told to stop reading."
+                    else "Room was made " <> T.pack (show (times - 1)) <> " times for this reply, so the model was told to stop reading."
                   pure (if overflowed then dropNew msgs else msgs)
                 DropReads -> do
                   writeIORef counted Nothing
                   onNote hooks "Made room: what earlier tool calls brought back was dropped."
-                  makeRoom useTools False (dropOld msgs)
+                  room stuck useTools False (dropOld msgs)
                 Summarize -> summarize useTools most' msgs >>= \case
-                  Nothing -> do
-                    onNote hooks "The model didn't manage a summary."
-                    makeRoom useTools overflowed msgs
-                  Just summary -> do
+                  Left why -> do
+                    onNote hooks (visible ("The model didn't manage a summary: " <> why))
+                    room True useTools overflowed msgs
+                  Right summary -> do
                     writeIORef counted Nothing
                     writeIORef summarized True
                     onNote hooks "Made room: the model now works from a summary of what came before."
                     let files = not (null (folders setup)) || commands setup
                     latest <- readIORef asking'
-                    makeRoom useTools False (recap files summary ++ [user latest])
+                    -- if it is still nearly full, summarizing again won't help
+                    done' <- readIORef seen
+                    room True useTools False (recap files done' summary ++ [user latest])
           _ -> pure msgs
 
       summarize useTools size msgs = do
@@ -219,12 +238,27 @@ runTurn local web hooks port model thinking given before past text = do
         let sent = if useTools then tools else []
             -- leave the summary somewhere to be written
             shorter = if n * 8 > size * 7 then dropOld msgs else msgs
-            body = object $ chatRequest model thinking setup sent (not (null sent)) (shorter ++ [summaryRequest])
-        answer <- streamChat local port body (\_ -> pure ())
+            ask (how, these) = do
+              let body = object $ chatRequest model how setup these (not (null these)) (shorter ++ [summaryRequest])
+              answer <- streamChat local port body (\_ -> pure ())
+              pure $ case answer of
+                Left err -> Left ("the server said " <> T.take 200 err)
+                Right (Net.Reply said calls _ cut)
+                  | summary <- T.strip (snd (splitThink said)), not (T.null summary) -> Right summary
+                  | cut -> Left "it ran out of room before writing any of it."
+                  | not (null calls) -> Left "it called a tool instead."
+                  | otherwise -> Left "it wrote nothing."
+            -- thinking can use up what room is left, so first without it; then
+            -- without tools to call; then as you set it, for a model that
+            -- can't stop thinking
+            attempts = [(quiet thinking, sent), (quiet thinking, []), (thinking, [])]
+            try (one : rest) = ask one >>= \case
+              Left _ | not (null rest) -> try rest
+              result -> pure result
+            try [] = pure (Left "nothing was tried.")
+        result <- try attempts
         onStatus hooks ""
-        pure $ case answer of
-          Right (Net.Reply said _ _) | summary <- T.strip (snd (splitThink said)), not (T.null summary) -> Just summary
-          _ -> Nothing
+        pure result
 
       -- run one call, letting it bring back only what there is room for
       answerCall useTools msgs c = readIORef closing >>= \case
@@ -260,8 +294,11 @@ runTurn local web hooks port model thinking given before past text = do
                 if shorter /= msgs then loop useTools rounds shorter else do
                   onNote hooks (visible ("Server error: " <> T.take 500 err))
                   pure Nothing
-          Right (Net.Reply said calls prompt) -> do
+          Right (Net.Reply said asked' prompt cut) -> do
             writeIORef counted ((, length msgs) <$> prompt)
+            -- a call cut off part way is neither run nor kept in the history
+            let calls = if cut then filter (wholeArguments . callArgs) asked' else asked'
+            when cut $ onNote hooks (cutNote (not (T.null (T.strip (snd (splitThink said))))))
             if offer && not (null calls)
               then do
                 let asking = msgs ++ [assistant said calls]
@@ -301,6 +338,7 @@ data Env = Env
   , envCount :: Counters
   , envNames :: [Text]
   , envMost :: IORef Int
+  , envSeen :: IORef [Text]
   }
 
 -- | Go ahead if the settings or an earlier answer say so; otherwise ask.
@@ -393,7 +431,12 @@ runTool env call = case findTool (callName call) of
         Just path ->
           let from = number args "start_line" 1
           in look tool ("read", "Read") (path <> (if from > 1 then " from line " <> T.pack (show from) else ""))
-               (readIORef (envMost env) >>= \m -> readPartUpTo m (folders setup) path from)
+               (do m <- readIORef (envMost env)
+                   out <- readPartUpTo m (folders setup) path from
+                   forM_ out $ \text -> modifyIORef (envSeen env) $ \known ->
+                     let this = oneLine (readRecord path from text)  -- the model chose the path
+                     in if this `elem` known then known else known ++ [this]
+                   pure out)
       "file_glob_search" -> case str args "pattern" of
         Nothing -> missing "pattern"
         Just p -> look tool ("find files matching", "Looked for files matching") p (globSearch (folders setup) p)

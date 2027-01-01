@@ -185,25 +185,27 @@ data Reply = Reply
   { replyText :: Text
   , replyCalls :: [ToolCall]
   , replyPrompt :: Maybe Int  -- ^ tokens the server says it was sent, if it says
+  , replyCut :: Bool           -- ^ it ran out of room: context, or a length limit
   }
 data Event = Thinking Text | Chunk Text
 
 -- One streamed piece of a reply.
-data Delta = Delta { dText, dThought :: Text, dCalls :: [(Int, ToolCall)], dPrompt :: Maybe Int }
+data Delta = Delta { dText, dThought :: Text, dCalls :: [(Int, ToolCall)], dPrompt :: Maybe Int, dCut :: Bool }
 
 parseDelta :: Value -> Parser Delta
 parseDelta = withObject "chunk" $ \o -> do
   choices <- o .:? "choices" .!= []
   prompt <- o .:? "usage" >>= maybe (pure Nothing) (withObject "usage" (.:? "prompt_tokens"))
   case choices of
-    [] -> pure (Delta "" "" [] prompt)
+    [] -> pure (Delta "" "" [] prompt False)
     (c : _) -> do
       d <- c .:? "delta" .!= mempty
       text <- d .:? "content" .!= ""
       r1 <- d .:? "reasoning" .!= ""
       r2 <- d .:? "reasoning_content" .!= ""
       calls <- d .:? "tool_calls" .!= [] >>= mapM call
-      pure (Delta text (r1 <> r2) calls prompt)
+      finish <- c .:? "finish_reason"
+      pure (Delta text (r1 <> r2) calls prompt (finish == Just ("length" :: Text)))
   where
     call = withObject "tool_call" $ \t -> do
       i <- t .:? "index" .!= 0
@@ -237,35 +239,35 @@ streamChat mgr port body emit = do
   withResponse req mgr $ \res ->
     if statusCode (responseStatus res) /= 200
       then Left . utf8 . BL.toStrict <$> brReadSome (responseBody res) 2000
-      else go (responseBody res) "" [] [] Nothing
+      else go (responseBody res) "" [] [] Nothing False
   where
     -- texts and calls are accumulated newest first
-    go reader buf texts calls prompt = do
+    go reader buf texts calls prompt cut = do
       chunk <- brRead reader
       let parts = BC.split '\n' (buf <> chunk)
           (complete, rest)
             | B.null chunk || null parts = (parts, "")
             | otherwise = (init parts, last parts)
-          step [] ts cs p
-            | B.null chunk = done ts cs p
-            | otherwise = go reader rest ts cs p
-          step (l : more) ts cs p = case BC.strip <$> BC.stripPrefix "data:" l of
-            Nothing -> step more ts cs p
-            Just "[DONE]" -> done ts cs p
+          step [] ts cs p x
+            | B.null chunk = done ts cs p x
+            | otherwise = go reader rest ts cs p x
+          step (l : more) ts cs p x = case BC.strip <$> BC.stripPrefix "data:" l of
+            Nothing -> step more ts cs p x
+            Just "[DONE]" -> done ts cs p x
             Just raw -> case decodeStrict raw of
-              Nothing -> step more ts cs p
+              Nothing -> step more ts cs p x
               Just v
                 | Just err <- parseMaybe (withObject "error" (.: "error")) v ->
                     pure (Left (utf8 (BL.toStrict (encode (err :: Value)))))
                 | otherwise -> case parseMaybe parseDelta v of
-                    Nothing -> step more ts cs p
+                    Nothing -> step more ts cs p x
                     Just d -> do
                       when (not (T.null (dThought d))) (emit (Thinking (dThought d)))
                       when (not (T.null (dText d))) (emit (Chunk (dText d)))
-                      step more (dText d : ts) (foldl merge cs (dCalls d)) (dPrompt d <|> p)
-      step complete texts calls prompt
+                      step more (dText d : ts) (foldl merge cs (dCalls d)) (dPrompt d <|> p) (x || dCut d)
+      step complete texts calls prompt cut
 
-    done ts cs p = pure (Right (Reply (T.concat (reverse ts)) (number (reverse (map snd cs))) p))
+    done ts cs p x = pure (Right (Reply (T.concat (reverse ts)) (number (reverse (map snd cs))) p x))
     number cs = [ if T.null (callId c) then c { callId = "call_" <> T.pack (show n) } else c
                 | (n, c) <- zip [0 :: Int ..] cs ]
 

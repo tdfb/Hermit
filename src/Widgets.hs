@@ -20,7 +20,8 @@ import qualified GI.Gtk as Gtk
 import qualified GI.Pango as Pango
 import Agent (Answer (..), Ask (..))
 import Diff (visible)
-import Room (Choice (..))
+import Agent (maxReadBytes, maxWorkRounds)
+import Room (Choice (..), timesAllowed)
 import Tools
 import Vault
 
@@ -180,8 +181,10 @@ askTool parent ask = do
 
 -- | Ask what to do about a nearly full context, and block until you choose.
 -- Closing the box changes nothing in the chat.
-askRoom :: Gtk.Window -> Int -> Int -> Int -> IO Choice
-askRoom parent used size reads' = do
+-- Returns the choice, and whether to keep to it for the rest of the chat.
+-- 'again' says that you already ticked one, which can't be done this time.
+askRoom :: Gtk.Window -> Bool -> Int -> Int -> Int -> IO (Choice, Bool)
+askRoom parent again used size reads' = do
   answer <- newEmptyMVar
   open <- newIORef Nothing
   ui $ do
@@ -197,16 +200,31 @@ askRoom parent used size reads' = do
       , "Answer now: it stops reading and replies with what it has."
       , "Your chat on screen stays as it is." ]
     set body [#maxWidthChars := 60]
+    keep <- new Gtk.CheckButton [#label := "Do this for the rest of this chat"]
+    limits <- label $ T.concat
+      [ if again then "What you ticked can't be done this time. " else ""
+      , "Ticked: done without asking, up to ", count (timesAllowed True)
+      , " times in a reply, then the model is told to answer. A reply also stops at "
+      , count maxWorkRounds, " rounds of tool calls or ", count (maxReadBytes `div` 1024)
+      , " KB read. Unticked: asked up to ", count (timesAllowed False)
+      , " times. Forgotten when Hermit closes." ]
+    set limits [#maxWidthChars := 60]
+    styled "dim-label" limits
     #packStart area heading False False 0
     #packStart area body False False 0
+    #packStart area keep False False 0
+    #packStart area limits False False 0
     #setDefaultResponse dialog 0
     _ <- on dialog #response $ \r -> do
-      _ <- tryPutMVar answer (case r of 1 -> Summarize; 2 -> DropReads; _ -> AnswerNow)
+      -- closing the window is not a choice to remember
+      kept <- (r >= 0 &&) <$> get keep #active
+      _ <- tryPutMVar answer (case r of 1 -> Summarize; 2 -> DropReads; _ -> AnswerNow, kept)
       #destroy dialog
     writeIORef open (Just dialog)
     #showAll dialog
     #grabFocus later
   takeMVar answer `onException` ui (readIORef open >>= mapM_ #destroy)
+  where count = T.pack . show
 
 -- | Choose, for each tool, whether it goes ahead, asks or isn't offered.
 -- Returns the new choices, or Nothing if cancelled.
