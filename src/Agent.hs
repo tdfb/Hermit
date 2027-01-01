@@ -166,6 +166,7 @@ runTurn local web hooks port model thinking given before past text = do
   counted <- newIORef ((, length past) <$> before)  -- tokens, and the messages they cover
   asked <- newIORef (0 :: Int)
   seen <- newIORef []                   -- the files read for this reply
+  hushed <- newIORef False              -- thinking was turned off, to fit a reply
   closing <- newIORef False              -- you chose to have it answer now
   summarized <- newIORef False
   asking' <- newIORef text              -- what you asked, with anything added since
@@ -276,9 +277,11 @@ runTurn local web hooks port model thinking given before past text = do
         msgs <- makeRoom useTools False unfit
         progress msgs
         done <- readIORef closing
+        off <- readIORef hushed
         let offer = useTools && rounds < limit && not (null tools)
+            how = if off then quiet thinking else thinking
             body = object $
-              chatRequest model thinking setup (if useTools then tools else []) offer msgs
+              chatRequest model how setup (if useTools then tools else []) offer msgs
         onStatus hooks "Waiting for the model…"
         answer <- streamChat local port body $ \event -> case event of
           Thinking t -> onStatus hooks "" >> onThought hooks t
@@ -298,8 +301,14 @@ runTurn local web hooks port model thinking given before past text = do
             writeIORef counted ((, length msgs) <$> prompt)
             -- a call cut off part way is neither run nor kept in the history
             let calls = if cut then filter (wholeArguments . callArgs) asked' else asked'
-            when cut $ onNote hooks (cutNote (not (T.null (T.strip (snd (splitThink said))))))
-            if offer && not (null calls)
+            let answered = not (T.null (T.strip (snd (splitThink said))))
+                -- all the room went on thinking: the same step again without it
+                again = cut && not answered && null calls && how /= quiet thinking
+            if again then do
+              writeIORef hushed True
+              onNote hooks "The model ran out of room while thinking, so it is asked again with thinking off."
+            else when cut $ onNote hooks (cutNote answered)
+            if again then loop useTools rounds msgs else if offer && not (null calls)
               then do
                 let asking = msgs ++ [assistant said calls]
                     run results c = do
