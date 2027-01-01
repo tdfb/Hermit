@@ -7,8 +7,12 @@ import Control.Concurrent
 import Control.Monad
 import Data.GI.Base
 import Data.IORef
+import Data.Time
 import Data.Int (Int32)
-import Data.Maybe (fromMaybe, isJust)
+import qualified Data.Text as T
+import Data.Maybe (fromMaybe, isJust, isNothing)
+import System.Directory (findExecutable)
+import System.Info (os)
 import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
 
@@ -148,7 +152,15 @@ build themer key savedChats = do
   set run [#image := runIcon, #alwaysShowImage := True]
   styled "flat" run
   sandboxHere <- findSandbox
-  when (isJust sandboxHere) $ #show runIcon >> #show run
+  unless (os == "mingw32") $ do  -- commands are Linux only
+    when (isNothing sandboxHere) $ do  -- greyed out, saying why
+      installed <- isJust <$> findExecutable "bwrap"
+      set run
+        [ #sensitive := False
+        , #tooltipText := if installed
+            then "Commands are off: the sandbox (bubblewrap) couldn't start. On Ubuntu this is usually AppArmor; see Commands in Hermit's README."
+            else "Commands need bubblewrap. Install it with \"sudo apt install bubblewrap\", then restart Hermit." ]
+    #show runIcon >> #show run
   #packStart actions run False False 0
   attached <- vbox 4
   set attached [#halign := Gtk.AlignStart]
@@ -156,6 +168,32 @@ build themer key savedChats = do
   #packStart composer actions False False 0
   #packStart bottom info False False 0
   #packStart bottom attached False False 0
+
+  -- a message waiting for the reply to finish
+  waiting <- hbox 6
+  set waiting [#noShowAll := True]
+  waitingText <- label ""
+  set waitingText [#ellipsize := toEnum 3, #maxWidthChars := 50, #singleLineMode := True]
+  nowButton <- new Gtk.Button
+    [#label := "Send now", #tooltipText := "Send it now: after a running tool finishes, or else by stopping the reply"]
+  editQueued <- iconButton "document-edit-symbolic" "Put it back in the message box"
+  dropQueued <- iconButton "window-close-symbolic" "Don't send it"
+  styled "folderchip" waiting
+  set waiting [#halign := Gtk.AlignStart]
+  #packStart waiting waitingText False False 0
+  forM_ [nowButton, editQueued, dropQueued] $ \w -> #packStart waiting w False False 0
+  forM_ [Gtk.toWidget waitingText, Gtk.toWidget nowButton, Gtk.toWidget editQueued, Gtk.toWidget dropQueued] $ \w ->
+    w >>= #show
+  #packStart bottom waiting False False 0
+  held <- newIORef Nothing
+  inHurry <- newIORef False
+  stepping <- newIORef False
+  let showHeld = readIORef held >>= \case
+        Nothing -> #hide waiting
+        Just t -> do
+          asked <- readIORef inHurry
+          #setText waitingText ((if asked then "After this tool: " else "Next: ") <> T.unwords (T.words t))
+          #show waiting
   #packStart bottom composer False False 0
   set bottom [#marginBottom := 14]
   #packStart main' bottom False False 0
@@ -213,7 +251,8 @@ build themer key savedChats = do
            <*> pure attached <*> pure give
            <*> pure sandboxHere <*> pure run <*> newIORef False <*> newIORef []
            <*> pure spk <*> pure talkButton <*> newIORef Silent <*> newIORef Nothing
-           <*> pure aloud <*> newIORef Nothing <*> newIORef (pure ())
+           <*> pure aloud <*> newIORef Nothing <*> newIORef (pure ()) <*> newIORef ("", UTCTime (toEnum 0) 0)
+           <*> pure (Queue held inHurry stepping showHeld)
   writeIORef (relister app) (refreshList app)
 
   themePicker themer themeBox win (#setText info)
@@ -229,6 +268,9 @@ build themer key savedChats = do
   _ <- on hideBar #clicked $ #hide aside >> #show reveal
   _ <- on reveal #clicked $ #show aside >> #hide reveal
   _ <- on fresh #clicked $ startNew app
+  _ <- on nowButton #clicked $ hurry app
+  _ <- on editQueued #clicked $ unhold app True
+  _ <- on dropQueued #clicked $ unhold app False
   _ <- on give #clicked $ chooseFolder app
   _ <- on run #toggled $ do
          byProgram <- readIORef (showing app)
@@ -253,6 +295,7 @@ build themer key savedChats = do
   _ <- on buffer #changed $ do
          #getCharCount buffer >>= \n -> set hint [#visible := n == 0]
          checkContext app
+         warm app
   _ <- on go #clicked $ readIORef (worker app) >>= \running -> case running of
          Just _ -> stop app
          Nothing -> submit app
@@ -263,7 +306,7 @@ build themer key savedChats = do
            then do
              composing <- #imContextFilterKeypress text event
              unless composing $ readIORef (worker app) >>= \running ->
-               when (running == Nothing) (submit app)
+               if running == Nothing then submit app else hold app
              pure True
            else pure False
   _ <- on win #keyPressEvent $ shortcut app
@@ -306,5 +349,7 @@ showBar app yes = do
   set (showSidebar app) [#visible := not yes]
 
 stop :: App -> IO ()
-stop app = readIORef (worker app) >>= mapM_ (\t ->
-  void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread
+stop app = do
+  writeIORef (hurried (queue app)) False  -- a plain stop sends nothing
+  readIORef (worker app) >>= mapM_ (\t ->
+    void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread

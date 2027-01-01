@@ -6,7 +6,7 @@
 -- the folders can be reached. No network code is here.
 module Folder
   ( Attached (..), labels, checkFolder, checkWritable, stillAllowed
-  , listFolder, readPart, globSearch, grepSearch
+  , listFolder, readPart, readPartUpTo, globSearch, grepSearch
   , Change (..), Plan (..), planChange, applyPlan
   , partBytes, isFile, forgetFolder
   ) where
@@ -315,7 +315,10 @@ textOf limit path = handle (\(_ :: IOException) -> pure (Left "That file couldn'
 
 -- | Text of a file from a line on, up to 'partBytes'.
 readPart :: [Attached] -> Text -> Int -> IO (Either Text Text)
-readPart folders name from = resolve folders name >>= \found -> case found of
+readPart = readPartUpTo partBytes
+
+readPartUpTo :: Int -> [Attached] -> Text -> Int -> IO (Either Text Text)
+readPartUpTo most folders name from = resolve folders name >>= \found -> case found of
   Left why -> pure (Left why)
   Right path -> fmap part <$> textOf maxFileBytes path
   where
@@ -326,8 +329,8 @@ readPart folders name from = resolve folders name >>= \found -> case found of
           first = max 1 from
           rest = drop (first - 1) ls
           sizes = scanl1 (+) (map ((+ 1) . B.length . encodeUtf8) rest)
-          fit = length (takeWhile (<= partBytes) sizes)
-          shown = if fit == 0 then map (T.take (partBytes `div` 4)) (take 1 rest) else take fit rest
+          fit = length (takeWhile (<= most) sizes)
+          shown = if fit == 0 then map (T.take (most `div` 4)) (take 1 rest) else take fit rest
           next = first + length shown
       in T.unlines shown <>
            if next <= length ls

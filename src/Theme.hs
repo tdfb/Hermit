@@ -64,6 +64,7 @@ layout =
   , rule "button.flat" ["background: none", "border: none", "box-shadow: none", "border-radius: 8px", "color: @hm_fg"]
   , rule "button.flat:hover" ["background-color: @hm_raised"]
   , rule "button.flat:focus" ["outline: 1px solid @hm_accent"]
+  , rule "button.flat:disabled image" ["opacity: 0.35"]
   , rule "entry" ["border-radius: 8px", "background-image: none", "background-color: @hm_raised", "color: @hm_fg", "border-color: @hm_border", "box-shadow: none", "caret-color: @hm_fg"]
   , rule "#top combobox button" ["background: none", "border: none", "box-shadow: none", "font-size: 110%", "color: @hm_fg"]
   , rule "#composer" ["background-color: @hm_raised", "border: 1px solid @hm_border", "border-radius: 24px", "padding: 10px 12px 8px 16px"]

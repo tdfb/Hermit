@@ -23,6 +23,11 @@ image attachments.
   yes. No setting or "allow" button changes that.
 - A page is fetched with a plain GET with no cookies. Redirects are not
   followed: the model has to ask again for the new address.
+- When you start typing a chat's first message, Hermit already sends your model
+  server what goes before your words: its instructions, yours, the attached
+  folders' paths and the tool descriptions. A server like llama-server keeps what
+  it has read, so the reply starts sooner. What you are typing is not sent until
+  you send it.
 - Proxy environment variables are ignored.
 - Links in replies are shown as text and are not clickable. Images are never
   loaded. Nothing in a reply can make a request by itself.
@@ -124,11 +129,30 @@ change is noted in the chat.
 - **Deleting the chat** deletes the folder's path and everything read, with the
   chat. Your files are not touched.
 - What is read counts toward the model's context: up to 40 KB per read and
-  200 KB per message.
+  200 KB per message, and less per read when the [context is
+  small](#a-full-context).
 - It needs a model that supports tool calling.
 
 **Read a change before allowing it.** Anything you later run or build, such as a
 script or a Makefile, can do whatever you can.
+
+### A full context
+
+When the server says how long the model's context is, Hermit keeps to it:
+
+- One read, command or page brings in at most a quarter of it, less as it
+  fills. A long file is read in several pieces.
+- At about three quarters full, Hermit asks what to do:
+  - **Drop old reads:** what earlier tool calls brought back is replaced by a
+    note, and the model can call them again.
+  - **Summarize:** the model writes a summary and carries on from it. Details can
+    be lost or wrong.
+  - **Answer now:** it stops reading and replies with what it has.
+- It asks the same if the server refuses a request as too long.
+
+Your chat on screen stays complete; only what the model is sent changes. After
+either of the first two the server reads the shortened chat again, so expect a
+pause. Detaching a folder also removes a summary that may repeat its files.
 
 ## Commands
 
@@ -165,8 +189,29 @@ processes a command starts. A command can talk to a program that listens on a
 socket file inside an attached folder. And as with changes, what it writes in
 your folders may run later with your full rights.
 
-`make deps` installs bubblewrap. Without a working one there is no terminal
-button.
+`make deps` installs bubblewrap. Without a working one the terminal button is
+greyed out, and hovering over it says why.
+
+### Ubuntu 24.04
+
+Ubuntu stops programs from creating user namespaces, which bubblewrap needs, and
+24.04 has no rule that lets it (`bwrap: loopback: Failed RTM_NEWADDR`). Ubuntu
+provides one to switch on:
+
+```sh
+sudo apt install apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Know what this opens: any program that runs `bwrap` may then create user
+namespaces, which make kernel bugs easier to exploit. The rule keeps what runs
+inside from getting extra privileges. To undo it:
+
+```sh
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+sudo rm /etc/apparmor.d/bwrap-userns-restrict
+```
 
 ## Web search
 
@@ -253,6 +298,12 @@ For a model with reasoning levels, such as Qwen4 (`xhigh`, `high`, `low`,
 `off`), a second list beside the model's name picks how long it thinks.
 
 - Enter sends, Shift+Enter starts a new line.
+- While a reply is coming, Enter holds your message above the box, and it is
+  sent when the reply is done. **Send now** doesn't wait: if a command or other
+  tool is running, the message joins the chat when it finishes; otherwise the
+  reply stops, what was written is kept, and your message goes. The pencil puts
+  it back in the box and the cross drops it. Stopping the reply (Esc) sends
+  nothing.
 
 | Key | Does |
 | --- | --- |
@@ -372,6 +423,7 @@ it; delete its file there to remove it.
 | `src/Attach.hs` | dropped files and chat titles |
 | `src/Folder.hs` | the folders attached to a chat, and the file tools |
 | `src/Context.hs` | how much context a chat takes |
+| `src/Room.hs` | what gets cut when the context fills up |
 | `src/Gauge.hs` | the ring that shows it |
 | `src/Export.hs` | Markdown export |
 | `src/Vault.hs` | encryption |

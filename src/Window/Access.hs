@@ -6,6 +6,7 @@ module Window.Access (showChips, chooseFolder, setCommands, granted, chooseTools
 import Control.Monad
 import Data.GI.Base
 import Data.IORef
+import Data.Time
 import Data.List (stripPrefix)
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
@@ -16,6 +17,7 @@ import System.FilePath ((</>))
 
 import Folder (Attached (..), checkFolder, checkWritable, forgetFolder)
 import Settings
+import Room
 import Store
 import Tools
 import Transcript (smallButton)
@@ -55,10 +57,11 @@ showChips app = do
     #showAll row
   set (chips app) [#visible := not (null (chatFolders c))]
   writeIORef (showing app) True
-  set (commandsOn app)
-    [ #active := chatCommands c
-    , #label := if chatCommands c then "Commands on" else ""
-    , #tooltipText := if chatCommands c
+  let able = isJust (boxed app)
+      enabled = able && chatCommands c
+  set (commandsOn app) [#active := enabled, #label := if enabled then "Commands on" else ""]
+  when able $ set (commandsOn app)  -- without a sandbox it says why instead
+    [ #tooltipText := if enabled
         then "Commands are on for this chat. They run in a sandbox, and you are asked first."
         else "Let this chat run commands, in a sandbox" ]
   writeIORef (showing app) False
@@ -92,7 +95,7 @@ setFolders :: App -> [Attached] -> IO ()
 setFolders app new' = do
   c <- readIORef (current app)
   let gone = any (`notElem` map attachedPath new') (map attachedPath (chatFolders c))
-      history = if gone then forgetFolder (chatHistory c) else chatHistory c
+      history = if gone then forgetSummary (forgetFolder (chatHistory c)) else chatHistory c
   changeChat app c { chatFolders = new', chatHistory = history }
 
 setCommands :: App -> Bool -> IO ()
@@ -132,5 +135,6 @@ chooseTools app = do
         <> (if isJust (boxed app) then "" else " Commands need bubblewrap, which isn't working here.")
   toolSettings (window app) chosen note >>= mapM_ (\new' -> do
     saveSetting "tools" (writeModes new')
+    writeIORef (warmed app) ("", UTCTime (toEnum 0) 0)  -- the tools sent ahead have changed
     -- a tool you now want asked about is asked about, whatever was allowed before
     readIORef (grants app) >>= mapM_ (\(_, allowed') -> writeIORef allowed' []))

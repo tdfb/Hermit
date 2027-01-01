@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels #-}
 
 -- | What the window knows: its widgets and its state, shared by the modules beside this one.
-module Window.State (App (..), Hearing (..), Live (..), hbox, vbox, store, commit, relist) where
+module Window.State (App (..), Hearing (..), Live (..), Queue (..), hbox, vbox, store, commit, relist) where
 
 import Control.Concurrent
 import Control.Exception
@@ -11,6 +11,7 @@ import Data.IORef
 import Data.Int (Int32)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Time
 import qualified GI.Gtk as Gtk
 import Network.HTTP.Client (Manager)
 
@@ -76,6 +77,15 @@ data App = App
   , readReplies :: Gtk.CheckButton
   , newest :: IORef (Maybe (Gtk.Button, IORef Text))     -- the last reply's "read aloud"
   , relister :: IORef (IO ())        -- redraws the list of chats
+  , warmed :: IORef (String, UTCTime) -- what the server last read ahead, and when
+  , queue :: Queue                    -- a message typed while a reply is coming
+  }
+
+data Queue = Queue
+  { queued :: IORef (Maybe Text)      -- sent when the reply is done
+  , hurried :: IORef Bool             -- you asked for it to be sent now
+  , tooling :: IORef Bool             -- between steps, so it can be handed in without stopping
+  , showQueued :: IO ()               -- bring the row that shows it up to date
   }
 
 -- | Where a spoken message is.

@@ -1,0 +1,59 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Checks what gets cut, and what doesn't, when the context fills up.
+module Main (main) where
+
+import Control.Monad
+import Data.Aeson
+import qualified Data.ByteString as B
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Text.Encoding (encodeUtf8)
+import System.Exit
+
+import Room
+
+say :: Text -> Text -> Value
+say who what = object ["role" .= who, "content" .= what]
+
+result :: Text -> Text -> Value
+result ident what = object ["role" .= ("tool" :: Text), "tool_call_id" .= ident, "content" .= what]
+
+main :: IO ()
+main = do
+  let big = T.replicate 100 "SECRET "
+      -- one answered call, then one whose result the model has not seen yet
+      chat = [ say "user" big, say "assistant" "calling", result "1" big, say "assistant" "done"
+             , say "user" "again", say "assistant" "calling", result "2" big ]
+      dropped = dropOld chat
+      long = "start" <> T.replicate 5000 "é" <> "end"
+      cut = fit 1000 long
+      plain = recap False "the gist"
+      filed = recap True "the gist"
+      expect what ok = if ok then Nothing else Just what
+      failures = [ f | Just f <-
+        [ expect "an old result was kept" (dropped !! 2 /= chat !! 2 && droppable chat == 1)
+        , expect "an unseen result or a message was dropped"
+            (take 2 dropped == take 2 chat && drop 3 dropped == drop 3 chat)
+        , expect "dropping twice changed more" (dropOld dropped == dropped && droppable dropped == 0)
+        , expect "the unseen result alone was not left out"
+            (take 6 (dropNew chat) == take 6 chat && dropNew chat !! 6 /= chat !! 6)
+        , expect "a message added after the results hid them, or was lost"
+            (let more = object ["role" .= ("user" :: T.Text), "content" .= ("and this" :: T.Text)]
+             in dropNew (chat ++ [more]) == dropNew chat ++ [more])
+        , expect "nearly full too soon or too late" (not (nearlyFull 1000 750) && nearlyFull 1000 751)
+        , expect "one read may fill more than a quarter" (readLimit 16384 0 == 12288)
+        , expect "reads don't shrink as the context fills"
+            (readLimit 16384 10000 < readLimit 16384 0 && readLimit 16384 16000 == 2000)
+        , expect "the middle was not cut out"
+            (B.length (encodeUtf8 cut) < 1100 && "start" `T.isPrefixOf` cut && "end" `T.isSuffixOf` cut)
+        , expect "short text was cut" (fit 1000 "short" == "short")
+        , expect "a summary that may hold folder files survived detaching"
+            (forgetSummary filed /= filed && not ("the gist" `T.isInfixOf` T.pack (show (forgetSummary filed))))
+        , expect "a summary without files was removed" (forgetSummary plain == plain)
+        , expect "an overflow was not recognised"
+            (isOverflow "the request exceeds the available context size" && not (isOverflow "model not found"))
+        ] ]
+  mapM_ putStrLn failures
+  unless (null failures) exitFailure
+  putStrLn "Room checks passed."

@@ -3,7 +3,7 @@
 
 -- | Small GTK helpers and dialogs.
 module Widgets
-  ( ui, styled, iconButton, copyButton, label, askTool, toolSettings, confirm, promptText
+  ( ui, onUi, styled, iconButton, copyButton, label, askTool, askRoom, toolSettings, confirm, promptText
   , alert, askOldPassphrase
   ) where
 
@@ -20,12 +20,21 @@ import qualified GI.Gtk as Gtk
 import qualified GI.Pango as Pango
 import Agent (Answer (..), Ask (..))
 import Diff (visible)
+import Room (Choice (..))
 import Tools
 import Vault
 
 -- | Run an action on the GTK thread. Safe to call from any thread.
 ui :: IO () -> IO ()
 ui act = void $ GLib.idleAdd GLib.PRIORITY_DEFAULT_IDLE (act >> pure False)
+
+-- | Run an action on the GTK thread and wait for its result. Only for other
+-- threads: from the GTK thread this would never return.
+onUi :: IO a -> IO a
+onUi act = do
+  result <- newEmptyMVar
+  ui (act >>= putMVar result)
+  takeMVar result
 
 -- | Add a CSS class.
 styled :: Gtk.IsWidget w => Text -> w -> IO ()
@@ -167,6 +176,36 @@ askTool parent ask = do
     writeIORef open (Just dialog)
     #showAll dialog
     #grabFocus no
+  takeMVar answer `onException` ui (readIORef open >>= mapM_ #destroy)
+
+-- | Ask what to do about a nearly full context, and block until you choose.
+-- Closing the box changes nothing in the chat.
+askRoom :: Gtk.Window -> Int -> Int -> Int -> IO Choice
+askRoom parent used size reads' = do
+  answer <- newEmptyMVar
+  open <- newIORef Nothing
+  ui $ do
+    (dialog, area, later) <- dialogWith parent "The context is nearly full" "Answer now" "Summarize"
+    when (reads' > 0) $ () <$ #addButton dialog "Drop old reads" 2
+    heading <- label $ if used * 4 > size * 3
+      then "About " <> T.pack (show used) <> " of " <> T.pack (show size) <> " tokens are used."
+      else "The server says this chat no longer fits in its context."
+    body <- label $ T.intercalate "\n\n" $
+      [ "Drop old reads: what earlier tool calls brought back is replaced by a note. The model can call them again."
+      | reads' > 0 ] ++
+      [ "Summarize: the model writes a summary and carries on from it. Details can be lost."
+      , "Answer now: it stops reading and replies with what it has."
+      , "Your chat on screen stays as it is." ]
+    set body [#maxWidthChars := 60]
+    #packStart area heading False False 0
+    #packStart area body False False 0
+    #setDefaultResponse dialog 0
+    _ <- on dialog #response $ \r -> do
+      _ <- tryPutMVar answer (case r of 1 -> Summarize; 2 -> DropReads; _ -> AnswerNow)
+      #destroy dialog
+    writeIORef open (Just dialog)
+    #showAll dialog
+    #grabFocus later
   takeMVar answer `onException` ui (readIORef open >>= mapM_ #destroy)
 
 -- | Choose, for each tool, whether it goes ahead, asks or isn't offered.

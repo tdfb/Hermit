@@ -27,6 +27,8 @@ test:
 	mkdir -p build/test
 	$(GHC) -Wall -isrc -outputdir build/test -o build/test/folder test/FolderTest.hs
 	build/test/folder
+	$(GHC) -Wall -isrc -outputdir build/test/roomobj -o build/test/room test/RoomTest.hs
+	build/test/room
 	$(GHC) -Wall -isrc -outputdir build/test/themeobj -o build/test/theme test/ThemeTest.hs
 	build/test/theme
 	$(GHC) -Wall -isrc -outputdir build/test/namesobj -o build/test/names test/NamesTest.hs
