@@ -3,7 +3,7 @@
 
 -- | Small GTK helpers and dialogs.
 module Widgets
-  ( ui, styled, iconButton, copyButton, label, askTool, askRoom, toolSettings, confirm, promptText
+  ( ui, onUi, styled, iconButton, copyButton, label, askTool, askRoom, toolSettings, confirm, promptText
   , alert, askOldPassphrase
   ) where
 
@@ -27,6 +27,14 @@ import Vault
 -- | Run an action on the GTK thread. Safe to call from any thread.
 ui :: IO () -> IO ()
 ui act = void $ GLib.idleAdd GLib.PRIORITY_DEFAULT_IDLE (act >> pure False)
+
+-- | Run an action on the GTK thread and wait for its result. Only for other
+-- threads: from the GTK thread this would never return.
+onUi :: IO a -> IO a
+onUi act = do
+  result <- newEmptyMVar
+  ui (act >>= putMVar result)
+  takeMVar result
 
 -- | Add a CSS class.
 styled :: Gtk.IsWidget w => Text -> w -> IO ()

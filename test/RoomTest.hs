@@ -38,6 +38,9 @@ main = do
         , expect "dropping twice changed more" (dropOld dropped == dropped && droppable dropped == 0)
         , expect "the unseen result alone was not left out"
             (take 6 (dropNew chat) == take 6 chat && dropNew chat !! 6 /= chat !! 6)
+        , expect "a message added after the results hid them, or was lost"
+            (let more = object ["role" .= ("user" :: T.Text), "content" .= ("and this" :: T.Text)]
+             in dropNew (chat ++ [more]) == dropNew chat ++ [more])
         , expect "nearly full too soon or too late" (not (nearlyFull 1000 750) && nearlyFull 1000 751)
         , expect "one read may fill more than a quarter" (readLimit 16384 0 == 12288)
         , expect "reads don't shrink as the context fills"

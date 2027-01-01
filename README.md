@@ -298,6 +298,12 @@ For a model with reasoning levels, such as Qwen4 (`xhigh`, `high`, `low`,
 `off`), a second list beside the model's name picks how long it thinks.
 
 - Enter sends, Shift+Enter starts a new line.
+- While a reply is coming, Enter holds your message above the box, and it is
+  sent when the reply is done. **Send now** doesn't wait: if a command or other
+  tool is running, the message joins the chat when it finishes; otherwise the
+  reply stops, what was written is kept, and your message goes. The pencil puts
+  it back in the box and the cross drops it. Stopping the reply (Esc) sends
+  nothing.
 
 | Key | Does |
 | --- | --- |

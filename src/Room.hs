@@ -81,12 +81,14 @@ dropOld messages =
   [ if old then setContent "(removed to make room. Make the call again if you need it.)" m else m
   | (m, old) <- zip messages (spentResults messages) ]
 
--- | Take out what the model hasn't seen yet, when even that doesn't fit.
+-- | Take out what the model hasn't seen yet, when even that doesn't fit. A
+-- message you added after those results stays.
 dropNew :: [Value] -> [Value]
 dropNew messages =
-  reverse old ++ reverse (map leaveOut new)
+  reverse old ++ reverse (map leaveOut new) ++ reverse added
   where
-    (new, old) = span (\m -> role m == Just "tool") (reverse messages)
+    (added, earlier) = span (\m -> role m == Just "user") (reverse messages)
+    (new, old) = span (\m -> role m == Just "tool") earlier
     leaveOut = setContent "(left out: there is no room for it in the context)"
 
 summaryRequest :: Value

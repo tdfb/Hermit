@@ -9,6 +9,7 @@ import Data.GI.Base
 import Data.IORef
 import Data.Time
 import Data.Int (Int32)
+import qualified Data.Text as T
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import System.Directory (findExecutable)
 import System.Info (os)
@@ -167,6 +168,32 @@ build themer key savedChats = do
   #packStart composer actions False False 0
   #packStart bottom info False False 0
   #packStart bottom attached False False 0
+
+  -- a message waiting for the reply to finish
+  waiting <- hbox 6
+  set waiting [#noShowAll := True]
+  waitingText <- label ""
+  set waitingText [#ellipsize := toEnum 3, #maxWidthChars := 50, #singleLineMode := True]
+  nowButton <- new Gtk.Button
+    [#label := "Send now", #tooltipText := "Send it now: after a running tool finishes, or else by stopping the reply"]
+  editQueued <- iconButton "document-edit-symbolic" "Put it back in the message box"
+  dropQueued <- iconButton "window-close-symbolic" "Don't send it"
+  styled "folderchip" waiting
+  set waiting [#halign := Gtk.AlignStart]
+  #packStart waiting waitingText False False 0
+  forM_ [nowButton, editQueued, dropQueued] $ \w -> #packStart waiting w False False 0
+  forM_ [Gtk.toWidget waitingText, Gtk.toWidget nowButton, Gtk.toWidget editQueued, Gtk.toWidget dropQueued] $ \w ->
+    w >>= #show
+  #packStart bottom waiting False False 0
+  held <- newIORef Nothing
+  inHurry <- newIORef False
+  stepping <- newIORef False
+  let showHeld = readIORef held >>= \case
+        Nothing -> #hide waiting
+        Just t -> do
+          asked <- readIORef inHurry
+          #setText waitingText ((if asked then "After this tool: " else "Next: ") <> T.unwords (T.words t))
+          #show waiting
   #packStart bottom composer False False 0
   set bottom [#marginBottom := 14]
   #packStart main' bottom False False 0
@@ -225,6 +252,7 @@ build themer key savedChats = do
            <*> pure sandboxHere <*> pure run <*> newIORef False <*> newIORef []
            <*> pure spk <*> pure talkButton <*> newIORef Silent <*> newIORef Nothing
            <*> pure aloud <*> newIORef Nothing <*> newIORef (pure ()) <*> newIORef ("", UTCTime (toEnum 0) 0)
+           <*> pure (Queue held inHurry stepping showHeld)
   writeIORef (relister app) (refreshList app)
 
   themePicker themer themeBox win (#setText info)
@@ -240,6 +268,9 @@ build themer key savedChats = do
   _ <- on hideBar #clicked $ #hide aside >> #show reveal
   _ <- on reveal #clicked $ #show aside >> #hide reveal
   _ <- on fresh #clicked $ startNew app
+  _ <- on nowButton #clicked $ hurry app
+  _ <- on editQueued #clicked $ unhold app True
+  _ <- on dropQueued #clicked $ unhold app False
   _ <- on give #clicked $ chooseFolder app
   _ <- on run #toggled $ do
          byProgram <- readIORef (showing app)
@@ -275,7 +306,7 @@ build themer key savedChats = do
            then do
              composing <- #imContextFilterKeypress text event
              unless composing $ readIORef (worker app) >>= \running ->
-               when (running == Nothing) (submit app)
+               if running == Nothing then submit app else hold app
              pure True
            else pure False
   _ <- on win #keyPressEvent $ shortcut app
@@ -318,5 +349,7 @@ showBar app yes = do
   set (showSidebar app) [#visible := not yes]
 
 stop :: App -> IO ()
-stop app = readIORef (worker app) >>= mapM_ (\t ->
-  void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread
+stop app = do
+  writeIORef (hurried (queue app)) False  -- a plain stop sends nothing
+  readIORef (worker app) >>= mapM_ (\t ->
+    void (forkIO (killThread t)))  -- killThread can block, so not on the GTK thread

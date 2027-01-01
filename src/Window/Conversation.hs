@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels, ScopedTypeVariables #-}
 
 -- | Showing the chat, and sending a message in it.
-module Window.Conversation (render, submit, warm) where
+module Window.Conversation (render, submit, warm, hold, unhold, hurry) where
 
 import Control.Concurrent
 import Control.Exception
@@ -11,6 +11,7 @@ import Data.IORef
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Aeson (Value, object, (.=))
 import Data.Aeson.Types (Pair)
 import Data.Time
 import qualified GI.Gtk as Gtk
@@ -24,6 +25,7 @@ import Net (reasoningFields, searchAvailable)
 import Settings
 import Skills
 import Store
+import Think
 import Tools
 import Transcript (smallButton)
 import Widgets
@@ -96,6 +98,7 @@ retry app = do
       writeIORef (current app) before
       writeIORef (measured app) ("", 0)
       render app
+      hush app
       sendMessage app port model before text
     (Nothing, Nothing, _) -> #setText (status app) "No model is available yet."
     _ -> pure ()
@@ -111,13 +114,14 @@ busy app yes = do
   set (commandsOn app) [#sensitive := not yes && isJust (boxed app)]
   #getChildren (chips app) >>= mapM_ (\row -> set row [#sensitive := not yes])
   image <- new Gtk.Image [#iconName := if yes then "media-playback-stop-symbolic" else "go-up-symbolic"]
-  set (send app) [#image := image, #tooltipText := if yes then "Stop (Esc)" else "Send (Enter)"]
+  set (send app) [#image := image, #tooltipText := if yes then "Stop (Esc). Enter queues your next message." else "Send (Enter)"]
 
 submit :: App -> IO ()
 submit app = do
   text <- T.strip <$> composed app
   chosen <- selected app
   forM_ chosen $ \(port, model) -> unless (T.null text) $ do
+    hush app  -- here and not in sendMessage: a queued message leaves it reading
     edit <- readIORef (editing app)
     c <- readIORef (current app)
     case (edit, rewind c) of
@@ -134,6 +138,73 @@ submit app = do
       _ -> do
         sendMessage app port model c text
         setComposed app ""
+
+-- | Keep what is in the message box until the reply is done.
+hold :: App -> IO ()
+hold app = do
+  text <- T.strip <$> composed app
+  unless (T.null text) $ do
+    modifyIORef (queued (queue app)) (Just . maybe text (<> "\n\n" <> text))
+    setComposed app ""
+    showQueued (queue app)
+
+-- | Stop holding the message, putting it back in the box or not.
+unhold :: App -> Bool -> IO ()
+unhold app back = do
+  let q = queue app
+  held <- readIORef (queued q)
+  writeIORef (queued q) Nothing
+  writeIORef (hurried q) False
+  showQueued q
+  when back $ forM_ held $ \text -> do
+    draft <- composed app
+    setComposed app (if T.null (T.strip draft) then text else text <> "\n\n" <> draft)
+
+-- | Send the held message now: at the next step if the model is running tools,
+-- and otherwise by stopping the reply.
+hurry :: App -> IO ()
+hurry app = do
+  let q = queue app
+  held <- readIORef (queued q)
+  forM_ held $ \_ -> do
+    writeIORef (hurried q) True
+    between <- readIORef (tooling q)
+    if between then showQueued q
+      else readIORef (worker app) >>= mapM_ (void . forkIO . killThread)
+
+-- | Between two steps of a reply: the held message, if you asked for it to go
+-- now, shown where it joins the chat. 'at' is its place in the history.
+handIn :: App -> Int -> IO (Maybe Text)
+handIn app at = do
+  let q = queue app
+  writeIORef (tooling q) False
+  asked <- readIORef (hurried q)
+  held <- readIORef (queued q)
+  if not asked then pure Nothing else do
+    writeIORef (hurried q) False
+    forM_ held $ \text -> do
+      writeIORef (queued q) Nothing
+      showQueued q
+      sealReply app
+      let entry = User text (Just at)
+      modifyIORef (pending app) (entry :)
+      addEntry app entry
+    pure held
+
+-- | A reply stopped to make way for your next message stays in the history, as
+-- far as it got.
+keepStopped :: App -> Chat -> Text -> Maybe ([Value], Bool) -> IO ()
+keepStopped app old text sofar = do
+  partial <- readIORef (live app) >>= maybe (pure "") (\l -> snd . splitThink <$> readIORef (liveRaw l))
+  let (msgs, summarized) = fromMaybe (chatHistory old ++ [said "user" text], False) sofar
+      said who what = object ["role" .= (who :: Text), "content" .= (what :: Text)]
+      answer = if T.null (T.strip partial) then "(interrupted before answering)" else partial
+      recut (User t _) | summarized = User t (Just 2)
+      recut kept = kept
+  modifyIORef (current app) (\c -> c
+    { chatHistory = msgs ++ [said "assistant" answer], chatLog = map recut (chatLog c) })
+  writeIORef (measured app) ("", 0)
+  addNote app "Stopped to take your next message. What was written is kept."
 
 -- | What asks the model to think as hard as you have chosen.
 reasoning :: App -> Int -> Text -> IO [Pair]
@@ -189,7 +260,6 @@ sendMessage app port model old text = do
   #setText (status app) ""
   saveSetting "model" model
   withdrawActions app
-  hush app
   writeIORef (newest app) Nothing
   writeIORef (stick app) True
   writeIORef (live app) Nothing
@@ -204,11 +274,18 @@ sendMessage app port model old text = do
   commit app old { chatTitle = title, chatTime = now, chatLog = chatLog old ++ [entry] }
   relist app
   busy app True
+  let q = queue app
+  writeIORef (tooling q) False
+  sofar <- newIORef Nothing  -- kept if you stop the reply to send your next message
   let hooks = Hooks
         { onStatus = ui . #setText (status app)
         , onText = ui . addText app model
         , onThought = ui . addThought app model
         , onNote = ui . addNote app
+          -- close the bubble, so that a later stop keeps only what follows
+        , onTools = \yes -> ui (sealReply app >> writeIORef (tooling q) yes)
+        , onProgress = \msgs short -> writeIORef sofar (Just (msgs, short))
+        , interject = \at -> onUi (handIn app at)
         , onFull = askRoom (window app)
         , askUser = askTool (window app)
         }
@@ -230,8 +307,9 @@ sendMessage app port model old text = do
         forM_ prompt $ \n -> writeIORef (measured app)
           (chatId old, n + estimate (drop (length history - 1) history))
       Right Nothing -> pure ()
-      Left e | Just ThreadKilled <- fromException e ->
-                 addNote app "Stopped. The model won't remember this exchange."
+      Left e | Just ThreadKilled <- fromException e -> readIORef (hurried q) >>= \case
+                 False -> addNote app "Stopped. The model won't remember this exchange."
+                 True -> keepStopped app old text =<< readIORef sofar
              | otherwise ->
                  addNote app ("Error: " <> T.take 500 (T.pack (displayException e)))
     sealReply app
@@ -252,4 +330,14 @@ sendMessage app port model old text = do
     relist app
     checkContext app
     measureContext app port model
+    -- what you typed meanwhile goes now, or back in the box if this didn't work
+    interrupted <- readIORef (hurried q)
+    let sendIt = interrupted || either (const False) isJust result
+    writeIORef (hurried q) False
+    readIORef (queued q) >>= mapM_ (\more ->
+      if sendIt then do
+        writeIORef (queued q) Nothing
+        showQueued q
+        readIORef (current app) >>= \c -> sendMessage app port model c more
+      else unhold app True)
   writeIORef (worker app) (Just t)

@@ -40,6 +40,9 @@ data Hooks = Hooks
   , onText :: Text -> IO ()
   , onThought :: Text -> IO ()
   , onNote :: Text -> IO ()
+  , onTools :: Bool -> IO ()            -- tool calls are being run
+  , onProgress :: [Value] -> Bool -> IO ()  -- the history so far, and whether summarized
+  , interject :: Int -> IO (Maybe Text)  -- a message to add before the next step
   , onFull :: Int -> Int -> Int -> IO Choice  -- tokens used, context size, reads that can go
   , askUser :: Ask -> IO Answer  -- ^ blocks until you answer
   }
@@ -155,7 +158,9 @@ runTurn local web hooks port model thinking given before past text = do
   asked <- newIORef (0 :: Int)
   closing <- newIORef False              -- you chose to have it answer now
   summarized <- newIORef False
-  let user = object ["role" .= ("user" :: Text), "content" .= text]
+  asking' <- newIORef text              -- what you asked, with anything added since
+  let user said = object ["role" .= ("user" :: Text), "content" .= (said :: Text)]
+      progress msgs = readIORef summarized >>= onProgress hooks msgs
       tools = filter (offered setup) allTools
       limit = if null (folders setup) && not (commands setup) then maxChatRounds else maxWorkRounds
       env = Env local web hooks setup counters (map toolName tools) most
@@ -204,7 +209,8 @@ runTurn local web hooks port model thinking given before past text = do
                     writeIORef summarized True
                     onNote hooks "Made room: the model now works from a summary of what came before."
                     let files = not (null (folders setup)) || commands setup
-                    makeRoom useTools False (recap files summary ++ [user])
+                    latest <- readIORef asking'
+                    makeRoom useTools False (recap files summary ++ [user latest])
           _ -> pure msgs
 
       summarize useTools size msgs = do
@@ -232,7 +238,9 @@ runTurn local web hooks port model thinking given before past text = do
           fit (limit' + 300) <$> runTool env c
 
       loop useTools rounds unfit = do
+        progress unfit
         msgs <- makeRoom useTools False unfit
+        progress msgs
         done <- readIORef closing
         let offer = useTools && rounds < limit && not (null tools)
             body = object $
@@ -261,9 +269,16 @@ runTurn local web hooks port model thinking given before past text = do
                       output <- answerCall useTools (asking ++ results) c
                       pure $ results ++ [ object
                         [ "role" .= ("tool" :: Text), "tool_call_id" .= callId c, "content" .= output ] ]
+                onTools hooks True
                 results <- foldM run [] calls
+                let after = asking ++ results
+                added <- interject hooks (length after) >>= \case
+                  Nothing -> pure after
+                  Just more -> do
+                    modifyIORef asking' (<> "\n\n" <> more)
+                    pure (after ++ [user more])
                 -- told to stop and still calling: no more tools after this
-                loop useTools (if done then limit else rounds + 1 :: Int) (asking ++ results)
+                loop useTools (if done then limit else rounds + 1 :: Int) added
               else do
                 now <- readIORef summarized
                 pure (Just (msgs ++ [assistant said []], prompt, now))
@@ -275,7 +290,7 @@ runTurn local web hooks port model thinking given before past text = do
         [ "id" .= callId c, "type" .= ("function" :: Text)
         , "function" .= object ["name" .= callName c, "arguments" .= callArgs c] ]
 
-  loop True 0 (past ++ [user])
+  loop True 0 (past ++ [user text])
 
 data Counters = Counters { requests, readSoFar, declines :: IORef Int }
 
