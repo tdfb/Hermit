@@ -1,9 +1,7 @@
 name: Windows
 
+# Run by hand, once the Linux version has been tried: the build is slow.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:

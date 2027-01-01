@@ -256,9 +256,11 @@ reads when it needs it. Put `name.md`, or `name/SKILL.md`, in
 Windows support is new. It is built and given a short automatic test on a
 Windows server, and has not been tried on a desktop PC.
 
+It is not built on every change, so it can be older than the Linux version.
+
 **Get it:** open the repository's Actions tab, choose the latest successful
 "Windows" run and download `Hermit-windows-x86_64` (you need to be signed in to
-GitHub). Unzip it anywhere and run `hermit.exe`. The program is not signed, so
+GitHub). To build a new one there, choose "Windows", then "Run workflow". Unzip it anywhere and run `hermit.exe`. The program is not signed, so
 Windows may warn you the first time.
 
 **Under Wine**, Hermit switches to the fontconfig text renderer by itself,
