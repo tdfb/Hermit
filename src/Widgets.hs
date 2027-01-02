@@ -4,7 +4,7 @@
 -- | Small GTK helpers and dialogs.
 module Widgets
   ( ui, onUi, styled, iconButton, copyButton, label, askTool, askRoom, toolSettings, confirm, promptText
-  , alert, askOldPassphrase
+  , alert
   ) where
 
 import Control.Concurrent
@@ -22,7 +22,6 @@ import Agent (Answer (..), Ask (..), maxReadBytes, maxWorkRounds)
 import Diff (visible)
 import Room (Choice (..), timesAllowed)
 import Tools
-import Vault
 
 -- | Run an action on the GTK thread. Safe to call from any thread.
 ui :: IO () -> IO ()
@@ -110,41 +109,6 @@ alert message = do
   #showAll dialog
   _ <- #run dialog
   #destroy dialog
-
--- | Only for chats saved by the build that used a passphrase. 'Nothing' means quit.
-askOldPassphrase :: IO (Maybe Key)
-askOldPassphrase = do
-  dialog <- new Gtk.Dialog
-    [ #title := "Hermit", #defaultWidth := 400, #windowPosition := Gtk.WindowPositionCenter ]
-  _ <- #addButton dialog "Quit" 0
-  _ <- #addButton dialog "Move my chats" 1
-  area <- #getContentArea dialog
-  set area [#spacing := 8, #margin := 14]
-  intro <- label "Enter your passphrase one last time. Your chats will move to your Ubuntu login and you won't be asked again."
-  field <- new Gtk.Entry
-    [ #visibility := False, #placeholderText := "Passphrase", #activatesDefault := True
-    , #inputPurpose := Gtk.InputPurposePassword ]
-  problem <- label ""
-  styled "note" problem
-  #packStart area intro False False 0
-  #packStart area field False False 0
-  #packStart area problem False False 0
-  #setDefaultResponse dialog 1
-  #showAll dialog
-
-  let complain s = #setText field "" >> #setText problem s >> #grabFocus field >> ask
-      ask = do
-        r <- #run dialog
-        if r /= 1 then pure Nothing else do
-          typed <- #getText field
-          result <- try (openPassphraseVault typed)
-          case result of
-            Left e -> complain (T.pack (displayException (e :: IOException)))
-            Right Nothing -> complain "Wrong passphrase."
-            Right (Just key) -> pure (Just key)
-  key <- ask
-  #destroy dialog
-  pure key
 
 -- | Block the calling (worker) thread until you click. Closing the box is a no.
 askTool :: Gtk.Window -> Ask -> IO Answer

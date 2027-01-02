@@ -70,13 +70,7 @@ main = do
   loadTheme >>= applyTheme themer
   openKey >>= \case
     Left problem -> alert problem
-    Right key -> do
-      old <- hasPassphraseVault
-      if not old then start ports themer key else
-        askOldPassphrase >>= mapM_ (\previous -> do
-          rekey previous key
-          removePassphraseVault
-          start ports themer key)
+    Right key -> start ports themer key
 
 start :: [Int] -> Themer -> Key -> IO ()
 start ports themer key = do

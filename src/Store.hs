@@ -3,7 +3,7 @@
 -- | Saved chats: one encrypted file each in ~/.local/share/hermit/chats.
 -- Nothing here touches the network.
 module Store
-  ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat, rekey, rewind
+  ( Chat (..), Entry (..), newChat, loadChats, saveChat, deleteChat, rewind
   ) where
 
 import Control.Exception (IOException, handle)
@@ -14,7 +14,7 @@ import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -99,43 +99,10 @@ loadChats :: Key -> IO ([Chat], Int)
 loadChats key = handle (\(_ :: IOException) -> pure ([], 0)) $ do
   dir <- chatDir
   exists <- doesDirectoryExist dir
-  when exists $ encryptOldChats key dir
   names <- if exists then listDirectory dir else pure []
-  chats <- forM [ n | n <- names, takeExtension n `elem` [".chat", ".json"] ] $ \name ->
-    if takeExtension name == ".chat"
-      then readChat key (T.pack (takeBaseName name))
-      else pure Nothing  -- an old file that couldn't be converted
+  chats <- forM [ n | n <- names, takeExtension n == ".chat" ] $ readChat key . T.pack . takeBaseName
   let good = catMaybes chats
   pure (sortOn (Down . chatTime) good, length chats - length good)
-
--- | Re-encrypt chats from one key to another. Files the old key can't open are
--- left as they are.
-rekey :: Key -> Key -> IO ()
-rekey old new = do
-  dir <- chatDir
-  exists <- doesDirectoryExist dir
-  names <- if exists then listDirectory dir else pure []
-  forM_ [ T.pack (takeBaseName n) | n <- names, takeExtension n == ".chat" ] $ \ident ->
-    readChat old ident >>= mapM_ (\chat -> do
-      saveChat new chat
-      copy <- readChat new ident
-      unless (isJust copy) $ ioError (userError "a chat could not be re-encrypted"))
-
--- | Earlier builds saved plain JSON. Encrypt those, and remove each original
--- only once its encrypted copy has been read back.
-encryptOldChats :: Key -> FilePath -> IO ()
-encryptOldChats key dir = do
-  names <- listDirectory dir
-  forM_ names $ \name -> handle (\(_ :: IOException) -> pure ()) $ do
-    let path = dir </> name
-        ident = T.pack (takeBaseName name)
-    when (".json.tmp" == takeExtensions name) $ removeFile path
-    when (takeExtension name == ".json") $ do
-      old <- decodeChat ident <$> B.readFile path
-      forM_ old $ \chat -> do
-        saveChat key chat
-        copy <- readChat key ident
-        when (isJust copy) $ removeFile path
 
 data Saved = Saved Text UTCTime [Value] [Entry] [Attached] Bool
 
@@ -159,7 +126,10 @@ saveChat key c = unless (chatTemporary c) $ do
   writePrivate path (magic <> sealed)
 
 deleteChat :: Text -> IO ()
-deleteChat ident = chatFile ident >>= \path -> doesFileExist path >>= (`when` removeFile path)
+deleteChat ident = do
+  path <- chatFile ident
+  -- a save that was interrupted leaves its copy beside the chat
+  forM_ [path <.> "tmp", path] $ \file -> doesFileExist file >>= (`when` removeFile file)
 
 -- | The chat as it was before your last message, and that message.
 rewind :: Chat -> Maybe (Chat, Text)
