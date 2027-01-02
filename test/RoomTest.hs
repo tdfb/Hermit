@@ -31,6 +31,10 @@ main = do
       cut = fit 1000 long
       plain = recap False [] "the gist"
       filed = recap True ["a.hs, all of it"] "the gist"
+      -- a summary, its answer, then a message handed in after them
+      after = recap False [] "the gist" ++
+        [ object ["role" .= ("assistant" :: Text), "content" .= ("on it" :: Text)]
+        , object ["role" .= ("user" :: Text), "content" .= ("and this" :: Text)] ]
       expect what ok = if ok then Nothing else Just what
       failures = catMaybes
         [ expect "an old result was kept" (dropped !! 2 /= chat !! 2 && droppable chat == 1)
@@ -64,6 +68,11 @@ main = do
         , expect "a summary that may hold folder files survived detaching"
             (forgetSummary filed /= filed && not ("the gist" `T.isInfixOf` T.pack (show (forgetSummary filed))))
         , expect "a summary without files was removed" (forgetSummary plain == plain)
+        , expect "a message added after a summary lost its place"
+            (cutAfterSummary after "and this" (Just 3) == 3)
+        , expect "a summarized message kept a place that moved"
+            (all ((== 2) . cutAfterSummary after "and this") [Just 2, Just 4, Just 9, Nothing]
+              && cutAfterSummary [] "and this" (Just 3) == 2)
         , expect "an overflow was not recognised"
             (isOverflow "the request exceeds the available context size" && not (isOverflow "model not found"))
         ]
