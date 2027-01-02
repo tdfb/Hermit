@@ -549,14 +549,15 @@ runTool env call = case findTool (callName call) of
           onStatus hooks "Running…"
           outcome <- runSandboxed box (Command line binds home network 120)
           onStatus hooks ""
-          let (ending, out) = case outcome of
-                Finished ExitSuccess o -> ("exit 0", o)
-                Finished (ExitFailure n) o -> ("exit " <> T.pack (show n), o)
-                TimedOut o -> ("stopped after 120 seconds", o)
+          let (verb, ending, out) = case outcome of
+                Finished ExitSuccess o -> ("Ran", "exit 0", o)
+                Finished (ExitFailure n) o -> ("Ran", "exit " <> T.pack (show n), o)
+                TimedOut o -> ("Ran", "stopped after 120 seconds", o)
+                NotRun why -> ("Didn't run", "nothing was run", why)
               shown = T.lines (T.stripEnd out)
               tail' = drop (length shown - 15) shown
           note $ T.intercalate "\n" $
-            ("Ran" <> (if network then " with internet" else "") <> " (" <> ending <> "): " <> T.take 2000 line)
+            (verb <> (if network then " with internet" else "") <> " (" <> ending <> "): " <> T.take 2000 line)
             : [ "…" | length shown > 15 ] ++ map (T.take 200) tail'
           spent (out <> "\n[" <> ending <> "]")
 
@@ -579,6 +580,7 @@ runTool env call = case findTool (callName call) of
               Finished ExitSuccess o -> Right (if T.null (T.strip o) then "No uncommitted changes." else o)
               Finished _ o -> Left (T.take 500 o)
               TimedOut _ -> Left "git took too long."
+              NotRun why -> Left why
 
     -- only a request that goes out counts, not one you deny
     sending = modifyIORef (requests count) (+ 1)

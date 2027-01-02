@@ -1,4 +1,4 @@
-{-# LANGUAGE LambdaCase, OverloadedStrings, ScopedTypeVariables #-}
+{-# LANGUAGE LambdaCase, MultiWayIf, OverloadedStrings, ScopedTypeVariables #-}
 
 -- | Running a command for the model, shut inside bubblewrap. It sees the
 -- system's programs and the folders you attached, and nothing else of yours.
@@ -11,10 +11,12 @@ module Sandbox
 import Control.Concurrent
 import Control.Exception
 import Control.Monad
-import Data.Maybe (isNothing)
 import Data.Bits
+import Data.IORef
+import Data.List (sortOn)
+import Data.Maybe (isNothing)
 import qualified Data.ByteString as B
-import Data.ByteString.Builder
+import Data.ByteString.Builder (toLazyByteString, word16LE, word32LE, word8)
 import qualified Data.ByteString.Lazy as BL
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -50,13 +52,22 @@ data Command = Command
   , seconds :: Int
   }
 
-data Outcome = Finished ExitCode Text | TimedOut Text
+data Outcome
+  = Finished ExitCode Text
+  | TimedOut Text
+  | NotRun Text  -- ^ not started, and why
+
+newtype Unsafe = Unsafe String deriving Show
+instance Exception Unsafe
+
+-- | Keeps something to be done once the command is over.
+type Later = IO () -> IO ()
 
 keptBytes :: Int
 keptBytes = 12 * 1024  -- from each end of long output
 
-arguments :: Command -> IO [String]
-arguments c = do
+arguments :: Later -> Command -> IO [String]
+arguments later c = do
   links <- fmap concat $ forM ["bin", "sbin", "lib", "lib32", "lib64"] $ \name -> do
     let path = "/" </> name
     there <- doesDirectoryExist path
@@ -64,8 +75,10 @@ arguments c = do
       link <- pathIsSymbolicLink path
       if link then (\to -> ["--symlink", to, path]) <$> getSymbolicLinkTarget path
               else pure ["--ro-bind", path, path]
-  folders <- fmap concat $ forM (binds c) $ \(path, write) -> do
-    guarded <- if write then guardGit (path </> ".git") else pure []
+  -- a folder comes before what is inside it, so each keeps its own permission
+  folders <- fmap concat $ forM (sortOn (length . splitDirectories . fst) (binds c)) $ \(path, write) -> do
+    refuseLink path
+    guarded <- if write then guardGit later path else pure []
     pure ([if write then "--bind" else "--ro-bind", path, path] ++ guarded)
   pure $
     ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
@@ -81,27 +94,68 @@ arguments c = do
     ++ folders
     ++ ["--chdir", startIn c, "--", "/bin/bash", "-c", T.unpack (script c)]
 
+-- | bubblewrap follows links, so one that a command left where we are about to
+-- mount would show it whatever the link points at.
+refuseLink :: FilePath -> IO ()
+refuseLink path = do
+  real <- canonicalizePath path
+  unless (real == path) $ throwIO (Unsafe (path ++ " is a link, or goes through one. Remove the link or detach the folder."))
+
 -- | Git runs what its config and hooks name, outside the sandbox, the next
--- time you use it, so a command mustn't change them. Making .git itself a mount
--- stops it being renamed out of the way and replaced.
-guardGit :: FilePath -> IO [String]
-guardGit git = do
-  folder <- doesDirectoryExist git
-  file <- doesFileExist git
-  if not folder
-    then pure (if file then ["--ro-bind", git, git] else [])
-    else do
-      -- an absent one could be made by the command, so it is there first
-      createDirectoryIfMissing False (git </> "hooks")
-      config <- doesFileExist (git </> "config")
-      pure $ ["--bind", git, git, "--ro-bind", git </> "hooks", git </> "hooks"]
-        ++ (if config then ["--ro-bind", git </> "config", git </> "config"] else [])
+-- time you use it, so a command mustn't make or change them. Making .git itself
+-- a mount stops it being renamed out of the way and replaced. This covers the
+-- folder's own repository, not ones further down.
+guardGit :: Later -> FilePath -> IO [String]
+guardGit later folder = do
+  let git = folder </> ".git"
+      readOnly path = ["--ro-bind", path, path]
+  refuseLink git
+  isFolder <- doesDirectoryExist git
+  isFile <- doesFileExist git
+  empty <- if isFolder then null <$> listDirectory git else pure (not isFile)
+  repository <- doesFileExist (git </> "HEAD")
+  if | empty -> do
+         -- an empty one holds the name, and git on your side passes it by
+         later (ignoring (removeDirectory git))
+         createDirectoryIfMissing False git
+         pure (readOnly git)
+     | not repository -> pure (readOnly git)  -- a worktree's .git file, say
+     | otherwise -> do
+         mapM_ (refuseLink . (git </>)) ["hooks", "config"]
+         -- an absent one could be made by the command, so it is there first
+         hooks <- doesPathExist (git </> "hooks")
+         unless hooks $ createDirectory (git </> "hooks")
+         config <- doesPathExist (git </> "config")
+         unless config $ writeFile (git </> "config") ""
+         -- Either of these can send git elsewhere for its settings. Where
+         -- there is none, one that changes nothing is there for the command.
+         others <- forM [("commondir", ".\n"), ("config.worktree", "")] $ \(name, harmless) -> do
+           let path = git </> name
+           refuseLink path
+           there <- doesPathExist path
+           unless there $ do
+             later (ignoring (removeFile path))
+             writeFile path harmless
+           pure (readOnly path)
+         pure $ ["--bind", git, git] ++ readOnly (git </> "hooks") ++ readOnly (git </> "config")
+           ++ concat others
+  where
+    ignoring = handle (\(_ :: IOException) -> pure ())
 
 -- | Run to the end, or until the time is up. Killing the calling thread kills
 -- the command and everything it started.
 runSandboxed :: Sandbox -> Command -> IO Outcome
-runSandboxed (Sandbox bwrap) c = do
-  args <- arguments c
+runSandboxed box c = do
+  undo <- newIORef []
+  flip finally (readIORef undo >>= sequence_) $
+    do
+      prepared <- (Right <$> arguments (\act -> modifyIORef undo (act :)) c) `catches`
+        [ Handler (\(Unsafe why) -> pure (Left why))
+        , Handler (\(e :: IOException) -> pure (Left (displayException e))) ]
+      either (pure . NotRun . T.pack) (execute box c) prepared
+
+execute :: Sandbox -> Command -> [String] -> IO Outcome
+execute (Sandbox bwrap) c args =
   withFilter (networked c) $ \filterFile -> do
     -- a shell only to join the two outputs and to open the filter
     let wrapper = "f=$1; shift; exec \"$@\" 2>&1 3<\"$f\" </dev/null"
@@ -126,12 +180,23 @@ runSandboxed (Sandbox bwrap) c = do
         when (isNothing finished) (terminateProcess handle')
         (start, end, total) <- readMVar kept
         let dropped = total - B.length start - B.length end
-            text = decode start
-              <> (if dropped > 0 then "\n[… " <> T.pack (show dropped) <> " bytes left out …]\n" else "")
-              <> decode end
+            text
+              | dropped == 0 = decode (start <> end)  -- the split may fall inside a character
+              | otherwise = decode (wholeAtEnd start)
+                  <> "\n[… " <> T.pack (show dropped) <> " bytes left out …]\n"
+                  <> decode (B.dropWhile continuation end)
         pure (maybe (TimedOut text) (`Finished` text) finished)
   where
     decode = T.filter (/= '\0') . decodeUtf8With lenientDecode
+    continuation byte = byte .&. 0xc0 == 0x80
+    -- without a character that was cut off at the end
+    wholeAtEnd bytes =
+      let trailing = B.length (B.takeWhileEnd continuation bytes)
+          (before, lead) = B.splitAt (B.length bytes - trailing - 1) bytes
+          wants = case B.uncons lead of
+            Just (byte, _) | byte >= 0xf0 -> 4 | byte >= 0xe0 -> 3 | byte >= 0xc0 -> 2
+            _ -> 1
+      in if wants > trailing + 1 then before else bytes
 
 -- | Give the shell a file to open as descriptor 3: the filter, or nothing.
 withFilter :: Bool -> (FilePath -> IO a) -> IO a

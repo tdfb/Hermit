@@ -188,8 +188,17 @@ sandbox:
 
 - A command is stopped after two minutes, with everything it started. Long
   output is cut to its start and end.
-- `.git/config` and `.git/hooks` at the top of a folder can't be changed,
-  because git runs what they name later, outside the sandbox.
+- A command can't change what git would run later, outside the sandbox: the
+  `config` and `hooks` of the repository at the top of a folder, or where git
+  looks for them. Where a folder has no repository yet, a command can't make
+  one there, so run `git init` yourself.
+- This doesn't cover everything. It doesn't reach submodules, hooks kept among
+  your files (as husky does), or a repository a command lays out somewhere
+  else: in a subfolder, or as loose files in a folder that has none. Editors run
+  git by themselves, so look over what a command created.
+  `git config --global safe.bareRepository explicit` stops the loose-files kind.
+- A command isn't run if a link has taken the place of an attached folder or of
+  something in its `.git`.
 - The model can ask for **internet access** for one command. That is always
   asked, even after "Allow". Such a command can also reach programs listening on
   this computer, and could send anything in the folders elsewhere.
