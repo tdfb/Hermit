@@ -43,7 +43,7 @@ partBytes = 40 * 1024            -- text returned by one read
 maxFileBytes = 4 * 1024 * 1024   -- larger files are refused
 maxChangeBytes = 1024 * 1024     -- the largest file it may write
 
--- | Not listed or searched unless asked for by name.
+-- | Left out of a listing or search from above, but not if the path names it.
 bulky :: [FilePath]
 bulky = ["node_modules", "__pycache__", "dist-newstyle", "target", "venv"]
 
@@ -199,14 +199,16 @@ walk start = go [""]
   where
     go [] _ = pure ([], False)
     go (dir : queue) left = do
-      names <- handle (\(_ :: IOException) -> pure []) $
+      seen <- handle (\(_ :: IOException) -> pure []) $
         sort . filter (not . hidden) <$> listDirectory (start </> dir)
+      -- links are left out before counting, so that they take up no room
+      names <- filterM (\name -> handle (\(_ :: IOException) -> pure False) $
+                          not <$> pathIsSymbolicLink (start </> dir </> name)) seen
       found <- forM (take left names) $ \name -> handle (\(_ :: IOException) -> pure Nothing) $ do
         let path = dir </> name
             full = start </> path
-        link <- pathIsSymbolicLink full
         folder <- doesDirectoryExist full
-        pure (if link then Nothing else Just ((path, folder), [ path | folder, name `notElem` bulky ]))
+        pure (Just ((path, folder), [ path | folder, name `notElem` bulky ]))
       let here = [ entry | Just (entry, _) <- found ]
           below = concat [ sub | Just (_, sub) <- found ]
           remaining = left - length here
@@ -224,7 +226,25 @@ allFiles folders = do
     pure ([ (T.pack (slashes (name </> path)), attachedPath a </> path) | (path, False) <- entries ], more)
   let files = concatMap fst found
   pure (take maxSearched files, any snd found || length files > maxSearched)
-  where slashes = map (\c -> if c == pathSeparator then '/' else c)
+
+slashes :: FilePath -> FilePath
+slashes = map (\c -> if c == pathSeparator then '/' else c)
+
+-- | The files a search of 'under' covers: all of them if it is empty. The path
+-- is read as every other tool reads it.
+filesUnder :: [Attached] -> Text -> IO (Either Text ([(Text, FilePath)], Bool))
+filesUnder folders under
+  | T.strip under `elem` ["", "."] = Right <$> allFiles folders
+  | otherwise = case locate folders under of
+      Left why -> pure (Left why)
+      Right (name, _, parts) -> resolve folders under >>= \case
+        Left why -> pure (Left why)
+        Right start -> do
+          let shown = T.pack (intercalate "/" (name : parts))
+          isFolder <- doesDirectoryExist start
+          if not isFolder then pure (Right ([(shown, start)], False)) else do
+            (entries, more) <- walk start maxSearched
+            pure (Right ([ (shown <> "/" <> T.pack (slashes path), start </> path) | (path, False) <- entries ], more))
 
 -- | Files whose path matches a pattern: * and ? within a name, ** across
 -- folders, {a,b} for either. A pattern without "/" matches names anywhere.
@@ -281,27 +301,29 @@ grepSearch folders sought under
   | T.length sought > 300 || T.count "{" sought > 1 = pure (Left "That pattern is too long or complex.")
   | otherwise = case makeRegexOptsM defaultCompOpt { multiline = True } defaultExecOpt (T.unpack sought) of
       Nothing -> pure (Left "That isn't a regular expression Hermit can use (POSIX extended).")
-      Just regex -> do
-        (files, more) <- allFiles folders
-        let prefix = T.dropWhileEnd (== '/') (T.strip under)
-            wanted = [ f | f@(name, _) <- files
-                         , T.null prefix || prefix == "." || name == prefix
-                           || (prefix <> "/") `T.isPrefixOf` name
-                           || (length folders == 1 && (prefix <> "/") `T.isPrefixOf` afterFolder name) ]
-            search found [] = pure (reverse found)
-            search found ((name, path) : rest)
-              | length found > maxFound = pure (reverse found)
+      Just regex -> filesUnder folders under >>= \case
+       Left why -> pure (Left why)
+       Right (wanted, more) -> do
+        let search found large [] = pure (reverse found, reverse large)
+            search found large ((name, path) : rest)
+              | length found > maxFound = pure (reverse found, reverse large)
               | otherwise = do
                   text <- textOf (1024 * 1024) path
                   let hits = [ name <> ":" <> T.pack (show n) <> ": " <> T.take 200 (T.strip line)
                              | Right t <- [text], (n, line) <- zip [1 :: Int ..] (T.lines t)
                              , matchTest (regex :: Regex) line ]
-                  search (reverse (take (maxFound + 1 - length found) hits) ++ found) rest
-        found <- search [] wanted
+                  search (reverse (take (maxFound + 1 - length found) hits) ++ found)
+                    ([ name | text == Left tooLarge ] ++ large) rest
+        (found, large) <- search [] [] wanted
         pure $ Right $ T.unlines $
           (if null found then ["(nothing matches)"] else take maxFound found)
           ++ [ "(There are more. Use a narrower pattern or path.)" | length found > maxFound || more ]
-  where afterFolder = T.drop 1 . T.dropWhile (/= '/')
+          -- said, as "nothing matches" would otherwise cover files never read
+          ++ [ "(Not searched, being over 1 MB: " <> T.intercalate ", " (take 3 large)
+                 <> (if length large > 3 then ", and others" else "") <> ")" | not (null large) ]
+
+tooLarge :: Text
+tooLarge = "That file is too large."
 
 -- | A whole text file, or why not.
 textOf :: Int -> FilePath -> IO (Either Text Text)
@@ -310,7 +332,7 @@ textOf limit path = handle (\(_ :: IOException) -> pure (Left "That file couldn'
   if not regular then pure (Left "That isn't a file.") else do
     bytes <- withBinaryFile path ReadMode (\h -> B.hGet h (limit + 1))
     pure $ if
-      | B.length bytes > limit -> Left "That file is too large."
+      | B.length bytes > limit -> Left tooLarge
       | B.elem 0 bytes -> Left "That isn't a text file."
       | otherwise -> either (const (Left "That isn't a UTF-8 text file.")) Right (decodeUtf8' bytes)
 
@@ -335,9 +357,12 @@ readPartUpTo most folders name from = resolve folders name >>= \case
           next = first + length shown
           -- said, so that a blank answer isn't taken for the file's contents
           beyond = first > 1 && null rest
+          -- a line longer than one read is shown in part, and said to be
+          cut = [ "[Only the start of line " <> number first <> " is shown: it is too long to read whole.]"
+                | fit == 0, line : _ <- [rest], line /= T.concat shown ]
       in if beyond then Left ("Nothing to read from line " <> number first <> ": the file has "
            <> number (length ls) <> " lines.")
-         else Right $ T.unlines shown <>
+         else Right $ T.unlines (shown ++ cut) <>
            if next <= length ls
              then "[Lines " <> number first <> " to " <> number (next - 1) <> " of " <> number (length ls)
                   <> ". For more, read again with start_line " <> number next <> ".]"
@@ -440,7 +465,10 @@ applyPlan folders plan = target folders (planName plan) >>= \case
         if now /= Right (planOld plan) then pure changed else do
           createDirectoryIfMissing True (takeDirectory file)
           -- written beside it and moved into place, so a link is replaced, never followed
-          bracketOnError (openBinaryTempFileWithDefaultPermissions (takeDirectory file) "hermit.tmp")
+          -- a file being replaced may be private, so its new text is too until it
+          -- has the old one's permissions
+          let open' = if there then openBinaryTempFile else openBinaryTempFileWithDefaultPermissions
+          bracketOnError (open' (takeDirectory file) "hermit.tmp")
             (\(tmp, h) -> hClose h >> removeFile tmp)
             (\(tmp, h) -> do
               B.hPut h (encodeUtf8 (planNew plan))

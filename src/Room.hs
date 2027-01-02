@@ -132,6 +132,7 @@ readRecord :: Text -> Int -> Text -> Text
 readRecord path from output = path <> ", " <> case reverse (T.lines output) of
   footer : _ | Just range <- T.stripPrefix "[Lines " footer ->
     "lines " <> fst (T.breakOn ". For more" range)
+  note : _ | "[Only the start of line " `T.isPrefixOf` note -> "the start of line " <> T.pack (show (max 1 from))
   _ | from > 1 -> "from line " <> T.pack (show from) <> " to the end"
     | otherwise -> "all of it"
 
