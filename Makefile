@@ -45,6 +45,8 @@ test:
 	build/test/theme
 	$(GHC) -Wall -isrc -outputdir build/test/namesobj -o build/test/names test/NamesTest.hs
 	build/test/names
+	$(GHC) -Wall -isrc -outputdir build/test/mdobj -o build/test/markdown test/MarkdownTest.hs
+	build/test/markdown
 	$(GHC) -Wall -isrc -outputdir build/test/speechobj -o build/test/speech test/SpeechTest.hs
 	build/test/speech
 	$(GHC) -Wall -isrc -outputdir build/test/webobj -o build/test/web test/WebTest.hs

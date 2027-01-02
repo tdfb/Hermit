@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | What a change does to a file, line by line, for you to read before it is made.
-module Diff (diff, counts, visible) where
+module Diff (diff, counts, visible, inOrder) where
 
 import Data.Char (GeneralCategory (..), generalCategory, ord)
 import Data.Text (Text)
@@ -74,4 +74,14 @@ visible :: Text -> Text
 visible = T.concatMap $ \c ->
   if c `elem` ("\n\t" :: String) || generalCategory c `notElem` [Control, Format, LineSeparator, ParagraphSeparator]
     then T.singleton c
-    else T.pack ("\\u{" <> showHex (ord c) "}")
+    else numbered c
+
+-- | Shows only the characters that reorder what is drawn as their numbers, so
+-- a line can't read as something other than it is. Unlike 'visible', it leaves
+-- the joiners that emoji and some scripts need, so it suits a reply.
+inOrder :: Text -> Text
+inOrder = T.concatMap $ \c ->
+  if (c >= '\x202A' && c <= '\x202E') || (c >= '\x2066' && c <= '\x2069') then numbered c else T.singleton c
+
+numbered :: Char -> Text
+numbered c = T.pack ("\\u{" <> showHex (ord c) "}")

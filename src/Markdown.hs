@@ -15,6 +15,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified GI.Gtk as Gtk
 
+import Diff (inOrder)
 import Widgets
 
 data Place = Place { depth :: Int32, quoted :: Bool }
@@ -23,7 +24,7 @@ data Block
   = Prose Place Text            -- ^ Pango markup
   | Code Place Text Text        -- ^ language, source
   | Table Place [[Text]]        -- ^ rows of markup; the first is the header
-  | Divider
+  | Divider Place
 
 parse :: Text -> [Block]
 parse = block (Place 0 False) . commonmarkToNode [] [extTable, extStrikethrough, extAutolink]
@@ -38,7 +39,7 @@ block place node@(Node _ kind kids) = case kind of
   BLOCK_QUOTE -> concatMap (block place { quoted = True }) kids
   CODE_BLOCK info source -> [Code place (T.takeWhile (/= ' ') info) (T.dropWhileEnd (== '\n') source)]
   LIST attrs -> concat (zipWith (item place attrs) [listStart attrs ..] kids)
-  THEMATIC_BREAK -> [Divider]
+  THEMATIC_BREAK -> [Divider place]
   HTML_BLOCK raw -> [Prose place (escape (T.strip raw))]
   TABLE _ -> [Table place [ [ inlines cell | Node _ _ cell <- cells ] | Node _ _ cells <- kids ]]
   _ -> [Prose place (inline node)]
@@ -75,7 +76,7 @@ inline (Node _ kind kids) = case kind of
   where tag name body = "<" <> name <> ">" <> body <> "</" <> name <> ">"
 
 escape :: Text -> Text
-escape = T.concatMap one . T.filter (\c -> c >= ' ' || c == '\n' || c == '\t')
+escape = T.concatMap one . inOrder . T.filter (\c -> c >= ' ' || c == '\n' || c == '\t')
   where one '&' = "&amp;"
         one '<' = "&lt;"
         one '>' = "&gt;"
@@ -115,7 +116,9 @@ pieces = prose [] . T.lines
           c = T.take 1 t
           mark = T.takeWhile (\ch -> T.singleton ch == c) t
           info = T.strip (T.drop (T.length mark) t)
-      in if c `elem` ["`", "~"] && T.length mark >= 3 && not ("`" `T.isInfixOf` info)
+          -- only after ``` would a ` make it inline code instead
+          plain = c == "~" || not ("`" `T.isInfixOf` info)
+      in if c `elem` ["`", "~"] && T.length mark >= 3 && plain
            then Just (mark, T.takeWhile (/= ' ') info) else Nothing
     closes mark l =
       let t = T.strip l
@@ -126,7 +129,10 @@ pieces = prose [] . T.lines
 quotation :: Bool -> Text -> Text
 quotation False = T.intercalate "\n" . map (\l -> if T.null l then ">" else "> " <> l) . T.lines
 quotation True = \code ->
-  let mark = if any (T.isPrefixOf "```" . T.stripStart) (T.lines code) then "~~~~" else "```"
+  let starts = map T.stripStart (T.lines code)
+      -- longer than any run of ~ in the code, so that none of them closes it
+      tildes = maximum (4 : map ((+ 1) . T.length . T.takeWhile (== '~')) starts)
+      mark = if any (T.isPrefixOf "```") starts then T.replicate tildes "~" else "```"
   in T.intercalate "\n" [mark, code, mark]
 
 ---------------------------------------------------------------- widgets
@@ -157,7 +163,11 @@ sideways child = do
 
 widget :: Block -> IO Gtk.Widget
 widget (Prose place markup) = markupLabel markup >>= placed place
-widget Divider = new Gtk.Separator [#orientation := Gtk.OrientationHorizontal] >>= Gtk.toWidget
+widget (Divider place) = do
+  -- in a box, as a separator doesn't draw the quotation's line beside it
+  box <- new Gtk.Box [#orientation := Gtk.OrientationVertical]
+  new Gtk.Separator [#orientation := Gtk.OrientationHorizontal] >>= #add box
+  placed place box
 widget (Code place language source) = codeBlock language source >>= placed place
 widget (Table place rows) = do
   grid <- new Gtk.Grid [#columnSpacing := 20, #rowSpacing := 6]
@@ -170,18 +180,19 @@ widget (Table place rows) = do
   set grid [#halign := Gtk.AlignStart]
   placed place grid  -- cells wrap, so no scrolling box is needed
 
--- | Code under its language and a copy button. Long lines scroll sideways.
+-- | Code under its language and a copy button. Long lines scroll sideways. The
+-- button copies the code as it is, whatever had to be shown by number.
 codeBlock :: Text -> Text -> IO Gtk.Widget
 codeBlock language source = do
   box <- new Gtk.Box [#orientation := Gtk.OrientationVertical]
   styled "code" box
   header <- new Gtk.Box [#orientation := Gtk.OrientationHorizontal]
-  name <- new Gtk.Label [#label := if T.null language then "code" else language, #xalign := 0]
+  name <- new Gtk.Label [#label := if T.null language then "code" else inOrder language, #xalign := 0]
   styled "codelang" name
   copy <- copyButton (pure source)
   #packStart header name True True 0
   #packStart header copy False False 0
-  body <- new Gtk.Label [#label := source, #selectable := True, #xalign := 0, #yalign := 0]
+  body <- new Gtk.Label [#label := inOrder source, #selectable := True, #xalign := 0, #yalign := 0]
   styled "codetext" body
   scroll <- sideways body
   #packStart box header False False 0

@@ -9,6 +9,7 @@ import Data.IORef
 import Data.Text (Text)
 import qualified Data.Text as T
 
+import Diff (inOrder)
 import Store
 import Think
 import qualified Transcript as View
@@ -71,7 +72,7 @@ update app l = do
   thought <- (<> inline) <$> readIORef (liveReasoning l)
   writeIORef (liveSource l) answer
   View.showThought (liveView l) (not (T.null answer)) thought
-  #setText (liveShown l) answer
+  #setText (liveShown l) (inOrder answer)
   unless (T.null answer) $ #show (replyCopy (liveView l))
   modifyIORef (pending app) $ \es -> case es of
     (Reply m _ _ : rest) -> Reply m thought answer : rest

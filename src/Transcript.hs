@@ -14,6 +14,7 @@ import qualified Data.Text as T
 import qualified GI.Gdk as Gdk
 import qualified GI.Gtk as Gtk
 
+import Diff (inOrder)
 import Markdown
 import Widgets
 
@@ -131,7 +132,7 @@ addReply column (title, model) source = do
 
 showThought :: ReplyView -> Bool -> Text -> IO ()
 showThought view finished thought = unless (T.null thought) $ do
-  #setText (thoughts view) (T.filter (/= '\0') thought)
+  #setText (thoughts view) (inOrder (T.filter (/= '\0') thought))
   #setLabel (thinking view) (Just (if finished then "Thought" else "Thinking…"))
   #show (thoughts view)
   #show (thinking view)
