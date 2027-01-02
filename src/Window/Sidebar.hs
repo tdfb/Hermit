@@ -1,8 +1,9 @@
-{-# LANGUAGE OverloadedStrings, OverloadedLabels #-}
+{-# LANGUAGE LambdaCase, OverloadedStrings, OverloadedLabels, ScopedTypeVariables #-}
 
 -- | The list of saved chats, and moving between them.
 module Window.Sidebar (refreshList, startNew, startTemporary, openChat) where
 
+import Control.Exception
 import Control.Monad
 import Data.GI.Base
 import Data.IORef
@@ -89,11 +90,13 @@ chatRow app c = do
              mapM_ (exportChat (window app) (#setText (status app)) title) (take 1 latest)
     _ <- on delete #activate $ do
            yes <- confirm (window app) ("Delete “" <> chatTitle c <> "”? This can't be undone.") "Delete"
-           when yes $ do
-             deleteChat (chatId c)
-             modifyIORef (chats app) (filter ((/= chatId c) . chatId))
-             open <- chatId <$> readIORef (current app)
-             if open == chatId c then startNew app else ui (refreshList app)
+           when yes $ try (deleteChat (chatId c)) >>= \case
+             Left (e :: IOException) ->
+               #setText (status app) ("Couldn't delete the chat: " <> T.pack (displayException e))
+             Right () -> do
+               modifyIORef (chats app) (filter ((/= chatId c) . chatId))
+               open <- chatId <$> readIORef (current app)
+               if open == chatId c then startNew app else ui (refreshList app)
     _ <- on menu #selectionDone $ #destroy menu
     #attachToWidget menu more Nothing
     #showAll menu

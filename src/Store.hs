@@ -159,7 +159,10 @@ saveChat key c = unless (chatTemporary c) $ do
   writePrivate path (magic <> sealed)
 
 deleteChat :: Text -> IO ()
-deleteChat ident = chatFile ident >>= \path -> doesFileExist path >>= (`when` removeFile path)
+deleteChat ident = do
+  path <- chatFile ident
+  -- a save that was interrupted leaves its copy beside the chat
+  forM_ [path <.> "tmp", path] $ \file -> doesFileExist file >>= (`when` removeFile file)
 
 -- | The chat as it was before your last message, and that message.
 rewind :: Chat -> Maybe (Chat, Text)
