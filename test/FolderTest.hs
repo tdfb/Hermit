@@ -82,6 +82,7 @@ main = do
   crlf <- readPart one "crlf.txt" 1
   first <- readPart one "long.txt" 1
   rest <- readPart one "long.txt" 19999
+  pastEnd <- readPart one "long.txt" 20001
   globbed <- globSearch two "**/*.py"
   braces <- globSearch two "*.{md,py}"
   grepped <- grepSearch two "^buy|INSIDE|SECRET" ""
@@ -137,6 +138,7 @@ main = do
         , expect "a long file was not cut short"
             (either (const False) (\t -> T.length t <= partBytes + 200 && "start_line" `T.isInfixOf` t) first)
         , expect "the end of a long file was wrong" (rest == Right "19999\n20000\n")
+        , expect ("reading past the end: " ++ show pastEnd) (isLeft pastEnd)
         , expect ("glob: " ++ show globbed) (globbed == Right "project/src/main.py\n")
         , expect ("glob braces: " ++ show braces) (has "project/src/main.py" braces && has "notes/todo.md" braces)
         , expect ("grep: " ++ show grepped)

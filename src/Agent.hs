@@ -226,14 +226,15 @@ runTurn local web hooks port model thinking given before past text = do
                   writeIORef counted Nothing
                   onNote hooks "Made room: what earlier tool calls brought back was dropped."
                   room stuck useTools False (dropOld msgs)
-                Summarize -> summarize useTools most' msgs >>= \case
+                Summarize -> summarize useTools overflowed most' msgs >>= \case
                   Left why -> do
                     onNote hooks (visible ("The model didn't manage a summary: " <> why))
                     room True useTools overflowed msgs
-                  Right summary -> do
+                  Right (summary, cut) -> do
                     writeIORef counted Nothing
                     writeIORef summarized True
-                    onNote hooks "Made room: the model now works from a summary of what came before."
+                    onNote hooks $ "Made room: the model now works from a summary of what came before."
+                      <> if cut then " The summary was cut off part way, so some of it is missing." else ""
                     let files = not (null (folders setup)) || commands setup
                     latest <- readIORef asking'
                     -- if it is still nearly full, summarizing again won't help
@@ -241,19 +242,20 @@ runTurn local web hooks port model thinking given before past text = do
                     room True useTools False (recap files done' summary ++ [user latest])
           _ -> pure msgs
 
-      summarize useTools size msgs = do
+      -- 'refused': the server has just said that these don't fit
+      summarize useTools refused size msgs = do
         onStatus hooks "Summarizing to make room…"
         n <- taken useTools msgs
         let sent = if useTools then tools else []
             -- leave the summary somewhere to be written
-            shorter = if n * 8 > size * 7 then dropOld msgs else msgs
+            shorter = if refused || n * 8 > size * 7 then dropOld msgs else msgs
             ask (how, these) = do
               let body = object $ chatRequest model how setup these (not (null these)) (shorter ++ [summaryRequest])
               answer <- streamChat local port body (\_ -> pure ())
               pure $ case answer of
                 Left err -> Left ("the server said " <> T.take 200 err)
                 Right (Net.Reply said calls _ cut)
-                  | summary <- T.strip (snd (splitThink said)), not (T.null summary) -> Right summary
+                  | summary <- T.strip (snd (splitThink said)), not (T.null summary) -> Right (summary, cut)
                   | cut -> Left "it ran out of room before writing any of it."
                   | not (null calls) -> Left "it called a tool instead."
                   | otherwise -> Left "it wrote nothing."
