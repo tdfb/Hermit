@@ -136,5 +136,6 @@ chooseTools app = do
   toolSettings (window app) chosen note >>= mapM_ (\new' -> do
     saveSetting "tools" (writeModes new')
     writeIORef (warmed app) ("", UTCTime (toEnum 0) 0)  -- the tools sent ahead have changed
+    writeIORef (measured app) ("", 0)  -- and the server's count included them
     -- a tool you now want asked about is asked about, whatever was allowed before
     readIORef (grants app) >>= mapM_ (\(_, allowed') -> writeIORef allowed' []))

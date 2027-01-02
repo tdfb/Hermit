@@ -321,7 +321,7 @@ readPart = readPartUpTo partBytes
 readPartUpTo :: Int -> [Attached] -> Text -> Int -> IO (Either Text Text)
 readPartUpTo most folders name from = resolve folders name >>= \case
   Left why -> pure (Left why)
-  Right path -> fmap part <$> textOf maxFileBytes path
+  Right path -> (>>= part) <$> textOf maxFileBytes path
   where
     part text =
       -- files written on Windows end their lines with CR LF
@@ -333,7 +333,11 @@ readPartUpTo most folders name from = resolve folders name >>= \case
           fit = length (takeWhile (<= most) sizes)
           shown = if fit == 0 then map (T.take (most `div` 4)) (take 1 rest) else take fit rest
           next = first + length shown
-      in T.unlines shown <>
+          -- said, so that a blank answer isn't taken for the file's contents
+          beyond = first > 1 && null rest
+      in if beyond then Left ("Nothing to read from line " <> number first <> ": the file has "
+           <> number (length ls) <> " lines.")
+         else Right $ T.unlines shown <>
            if next <= length ls
              then "[Lines " <> number first <> " to " <> number (next - 1) <> " of " <> number (length ls)
                   <> ". For more, read again with start_line " <> number next <> ".]"

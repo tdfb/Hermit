@@ -6,7 +6,7 @@
 module Speech
   ( Speech (..), findSpeech
   , Recording, record, finishRecording, transcribe
-  , readAloud, guessLanguage, pieces
+  , readAloud, guessLanguage, pieces, heardWords
   ) where
 
 import Control.Concurrent
@@ -18,7 +18,7 @@ import Data.Bits
 import qualified Data.ByteString as B
 import Data.ByteString.Builder
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isLetter, isSpace)
+import Data.Char (isAlphaNum, isLetter, isSpace)
 import Data.List (find)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
@@ -96,17 +96,23 @@ transcribe speech language audio = case listener speech of
       [ "-m", model, "-l", T.unpack spoken', "-t", show (max 1 (min 6 cores))
       -- flash attention garbles words with some models
       , "-nfa", "-nt", "-np", "-f", path ] ""
-    pure (spoken (TE.decodeUtf8With lenientDecode heard))
+    pure (heardWords (TE.decodeUtf8With lenientDecode heard))
 
--- | Whisper writes noises as "[Music]" or "(coughs)": on their own, that is
--- silence.
-spoken :: Text -> Text
-spoken text
-  | all noise (T.lines said) = ""
-  | otherwise = said
+-- | Whisper's words on one line. It writes noises as "[Music]" or "(coughs)":
+-- with nothing said besides, that is silence.
+heardWords :: Text -> Text
+heardWords text
+  | T.any isAlphaNum (besides said) = said
+  | otherwise = ""
   where
     said = T.strip (T.unwords (filter (not . T.null) (map T.strip (T.lines text))))
-    noise line = any (\(a, z) -> a `T.isPrefixOf` line && z `T.isSuffixOf` line) [("[", "]"), ("(", ")")]
+    -- what is left outside the brackets
+    besides t = case T.break (`elem` ['[', '(']) t of
+      (before, rest)
+        | Just (open, inside) <- T.uncons rest
+        , (_, end) <- T.break (== if open == '[' then ']' else ')') inside
+        , not (T.null end) -> before <> besides (T.drop 1 end)
+      _ -> t
 
 -- | The recording as a file only you can read, in memory where the system
 -- offers that, and gone afterwards.
@@ -125,8 +131,10 @@ readAloud :: Speech -> Text -> IO ()
 readAloud speech text = forM_ (player speech) $ \aplay -> do
   -- one piece is made ahead of the one playing
   ready <- newEmptyMVar
-  let make = do
-        forM_ (pieces 500 text) $ synthesize speech >=> putMVar ready . Just . Right
+  -- judged from all of it, so that the voice doesn't change part way
+  let language = guessLanguage text
+      make = do
+        forM_ (pieces 500 text) $ synthesize speech language >=> putMVar ready . Just . Right
         putMVar ready Nothing
       listen = takeMVar ready >>= \case
         Nothing -> pure ()
@@ -134,10 +142,9 @@ readAloud speech text = forM_ (player speech) $ \aplay -> do
         Just (Right sound) -> play aplay sound >> listen
   bracket (forkFinally make (either (putMVar ready . Just . Left) pure)) killThread (const listen)
 
-synthesize :: Speech -> Text -> IO BL.ByteString
-synthesize speech text = do
-  let wanted = guessLanguage text
-      ordered = [ v | v@(l, _, _) <- voices speech, l == wanted ] ++ voices speech
+synthesize :: Speech -> String -> Text -> IO BL.ByteString
+synthesize speech wanted text = do
+  let ordered = [ v | v@(l, _, _) <- voices speech, l == wanted ] ++ voices speech
   case ordered of
     [] -> throwIO (userError "no voice is installed")
     (_, piper, voice) : _ -> do
@@ -155,7 +162,8 @@ play aplay sound = withCreateProcess (proc aplay ["-q", "-"]) { std_in = CreateP
     -- asked rather than waited for, so that the thread can be killed meanwhile
     let wait = getProcessExitCode process >>= \case
           Nothing -> threadDelay 100000 >> wait
-          Just _ -> pure ()
+          Just ExitSuccess -> pure ()
+          Just (ExitFailure n) -> throwIO (userError (takeFileName aplay <> " failed with " <> show n))
     wait
 
 -- | "en" or "pt", by the commonest words.
@@ -172,7 +180,8 @@ guessLanguage text
       \will but from an was if what how"
     portuguese = T.words
       "que não uma um de da para com você é os em na por mais como mas isso está são \
-      \ou ao ele ela seu sua muito também já foi ser tem então obrigado sim"
+      \ou ao ele ela seu sua muito também já foi ser tem então obrigado sim \
+      \tudo bem bom boa dia noite oi tchau"
 
 -- | Text cut at the ends of sentences into pieces no longer than @longest@,
 -- the first one short.

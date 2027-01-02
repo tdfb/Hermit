@@ -7,7 +7,7 @@ import qualified Data.Text as T
 import System.Exit
 
 import Speakable
-import Speech (guessLanguage, pieces)
+import Speech (guessLanguage, pieces, heardWords)
 
 main :: IO ()
 main = do
@@ -17,6 +17,12 @@ main = do
             == "Plan\nDo this , see the page at\none\na, b\n1, 2\n" )
         , ( "Portuguese is told from English"
           , map guessLanguage ["Você não está com o que precisa?", "Is this what you wanted?"] == ["pt", "en"] )
+        , ( "a short greeting is Portuguese too"
+          , guessLanguage "Bom dia, tudo bem?" == "pt" )
+        , ( "noises alone are silence"
+          , all (T.null . heardWords) ["[Music]\n(coughs)", "(coughs)\n[Music]", " [BLANK_AUDIO] ", "[Music].", ""] )
+        , ( "words among noises are kept"
+          , all (\said -> heardWords said == said) ["[Music] hello [Music]", "(laughs) don't (laughs)", "open (the door", "7"] )
         , ( "long text is cut at sentences, the first piece short"
           , let cut = pieces 500 (T.replicate 100 "Primeira frase. ")
             in all ((<= 500) . T.length) cut && T.length (head cut) < 120
