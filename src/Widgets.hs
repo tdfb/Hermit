@@ -54,7 +54,7 @@ copyButton text = do
   _ <- on b #clicked $ do
          board <- Gdk.atomIntern "CLIPBOARD" False >>= Gtk.clipboardGet
          s <- text
-         #setText board s (-1)
+         #setText board (T.filter (/= '\0') s) (-1)  -- GTK would stop at a NUL
   pure b
 
 -- | A wrapping, left-aligned label showing plain text (never markup).
@@ -179,7 +179,7 @@ askTool parent ask = do
   takeMVar answer `onException` ui (readIORef open >>= mapM_ #destroy)
 
 -- | Ask what to do about a nearly full context, and block until you choose.
--- Closing the box changes nothing in the chat.
+-- Closing the box is the same as 'Answer now', and is never remembered.
 -- Returns the choice, and whether to keep to it for the rest of the chat.
 -- 'again' says that you already ticked one, which can't be done this time.
 askRoom :: Gtk.Window -> Bool -> Int -> Int -> Int -> IO (Choice, Bool)

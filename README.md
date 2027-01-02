@@ -150,7 +150,8 @@ When the server says how long the model's context is, Hermit keeps to it:
     be lost or wrong. It is asked with thinking off, so that the room goes to the
     summary. Hermit adds its own list of the files and lines already read, and
     asks the model not to go through them again.
-  - **Answer now:** it stops reading and replies with what it has.
+  - **Answer now:** it stops reading and replies with what it has. Closing the
+    box does the same.
 - It asks the same if the server refuses a request as too long.
 - Tick **Do this for the rest of this chat** and it does that by itself, up to
   10 times in one reply. It asks again if it can't: nothing left to drop, or a
