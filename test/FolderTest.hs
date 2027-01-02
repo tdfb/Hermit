@@ -40,6 +40,16 @@ main = do
   writeFile (top </> ".env") "SECRET"
   writeFile (top </> ".git" </> "config") "SECRET"
   writeFile (top </> "long.txt") (unlines (map show [1 .. 20000 :: Int]))
+  -- lines too long for one read
+  writeFile (top </> "wide.txt") (replicate 100000 'x')
+  writeFile (top </> "wider.txt") (replicate 100000 'x' ++ "\nnext\n")
+  createDirectoryIfMissing True (top </> "node_modules")
+  writeFile (top </> "node_modules" </> "dep.js") "NEEDLE\n"
+  -- exactly as many entries as one listing takes, and one file too big to search
+  let many = base </> "many"
+  createDirectoryIfMissing True many
+  forM_ [1 .. 499 :: Int] $ \i -> writeFile (many </> show (1000 + i)) ""
+  writeFile (many </> "big.log") (replicate (1024 * 1024 + 1) 'y')
 #ifdef mingw32_HOST_OS
   -- a junction, which needs no special rights to make
   -- through the shell: mklink is part of cmd, not a program
@@ -50,6 +60,7 @@ main = do
   createDirectoryLink outside (top </> "link")
   createFileLink (outside </> "secret.txt") (top </> "linked.txt")
   createFileLink (outside </> "new.txt") (top </> "dangling.txt")
+  createFileLink (outside </> "secret.txt") (many </> "zzz")
   let extra = [ "linked.txt", "/etc/passwd", "dangling.txt" ]
 #endif
 
@@ -82,11 +93,20 @@ main = do
   crlf <- readPart one "crlf.txt" 1
   first <- readPart one "long.txt" 1
   rest <- readPart one "long.txt" 19999
+  pastEnd <- readPart one "long.txt" 20001
   globbed <- globSearch two "**/*.py"
   braces <- globSearch two "*.{md,py}"
   grepped <- grepSearch two "^buy|INSIDE|SECRET" ""
   narrowed <- grepSearch two "INSIDE|buy" "notes"
   badRegex <- grepSearch two "(" ""
+  oneFile <- grepSearch one "INSIDE" "src/main.py"
+  dotted <- grepSearch one "INSIDE" "./src"
+  named <- grepSearch one "NEEDLE" "node_modules"
+  unnamed' <- grepSearch one "NEEDLE" ""
+  wide <- readPart one "wide.txt" 1
+  wider <- readPart one "wider.txt" 1
+  full <- listFolder [Attached many False] ""
+  skipped <- grepSearch [Attached many False] "y" ""
 
   let run change = planChange two change >>= either (pure . Left) (applyPlan two)
   twice <- run (Replace "project/src/main.py" "print(1)" "print(2)" False)
@@ -137,11 +157,19 @@ main = do
         , expect "a long file was not cut short"
             (either (const False) (\t -> T.length t <= partBytes + 200 && "start_line" `T.isInfixOf` t) first)
         , expect "the end of a long file was wrong" (rest == Right "19999\n20000\n")
+        , expect ("reading past the end: " ++ show pastEnd) (isLeft pastEnd)
         , expect ("glob: " ++ show globbed) (globbed == Right "project/src/main.py\n")
         , expect ("glob braces: " ++ show braces) (has "project/src/main.py" braces && has "notes/todo.md" braces)
         , expect ("grep: " ++ show grepped)
             (has "project/src/main.py:1: INSIDE" grepped && has "notes/todo.md:1: buy milk" grepped
              && not (has "SECRET" grepped))
+        , expect ("grep in one file: " ++ show oneFile) (has "project/src/main.py:1: INSIDE" oneFile)
+        , expect ("grep below ./src: " ++ show dotted) (has "project/src/main.py:1: INSIDE" dotted)
+        , expect ("grep in a bulky folder by name: " ++ show named) (has "dep.js:1: NEEDLE" named)
+        , expect "a bulky folder was searched unasked" (not (has "NEEDLE\n" unnamed') && not (has "dep.js" unnamed'))
+        , expect "a cut line wasn't mentioned" (has "Only the start of line 1" wide && has "Only the start of line 1" wider)
+        , expect "a link was counted as one more entry" (isRight full && not (has "There is more" full))
+        , expect ("a file too big to search wasn't mentioned: " ++ show skipped) (has "big.log" skipped)
         , expect ("grep below a path: " ++ show narrowed) (has "buy milk" narrowed && not (has "INSIDE" narrowed))
         , expect "a bad regular expression was accepted" (isLeft badRegex)
         , expect "an ambiguous or missing replacement was made" (isLeft twice && isLeft missing)

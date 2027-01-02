@@ -1,4 +1,4 @@
-{-# LANGUAGE LambdaCase, OverloadedStrings #-}
+{-# LANGUAGE LambdaCase, OverloadedStrings, ScopedTypeVariables #-}
 
 -- | Checks what a sandboxed command can and can't reach. Run with `make test`.
 -- Needs bubblewrap; does nothing where that can't start.
@@ -36,6 +36,7 @@ main = findSandbox >>= \case
         output net text = run net 30 text >>= \case
           Finished _ out -> pure out
           TimedOut out -> pure ("timed out\n" <> out)
+          NotRun why -> pure why
         says what text good = do
           out <- output False text
           pure (if good out then Nothing else Just (what ++ ": " ++ T.unpack (T.take 300 out)))
@@ -83,9 +84,89 @@ main = findSandbox >>= \case
                  else Just ("the network filter let through the wrong things: " ++ T.unpack online) ])
 
     removePathForcibly base
-    let bad = catMaybes (checks ++ networkChecks)
+    linkChecks <- escapes box base
+    removePathForcibly base
+    let bad = catMaybes (checks ++ networkChecks ++ linkChecks)
     mapM_ putStrLn bad
     unless (null bad) exitFailure
     putStrLn "Sandbox checks passed."
   where
     quoted path = "'" <> T.pack path <> "'"
+
+-- | Ways a command might use what it can write to reach further, each from a
+-- fresh start: a project folder with a file beside it that isn't attached.
+escapes :: Sandbox -> FilePath -> IO [Maybe String]
+escapes box base = sequence
+  [ fresh "a .git link to the folder above was followed" $ \run -> do
+      _ <- run [(project, True)] "ln -s .. .git"
+      out <- run [(project, True)] "cat .git/private; echo x > .git/planted"
+      planted <- doesFileExist (above </> "planted")
+      pure (not ("SECRET" `T.isInfixOf` out) && not planted)
+  , fresh "a link in place of a nested folder was followed" $ \run -> do
+      createDirectoryIfMissing True (project </> "a/b")
+      let both = [(project, True), (project </> "a/b", True)]
+      _ <- run both "mv a old && mkdir a && ln -s ../.. a/b"
+      out <- run both "cat a/b/private; echo x > a/b/planted"
+      planted <- doesFileExist (above </> "planted")
+      pure (not ("SECRET" `T.isInfixOf` out) && not planted)
+  , fresh "a .git/hooks link was followed" $ \run -> do
+      repository
+      removeDirectoryRecursive (project </> ".git/hooks")
+      createDirectoryLink "../.." (project </> ".git/hooks")
+      out <- run [(project, True)] "cat .git/hooks/private"
+      pure (not ("SECRET" `T.isInfixOf` out))
+  , fresh "a read-only folder inside a writable one could be written" $ \run -> do
+      createDirectoryIfMissing True (project </> "keep")
+      _ <- run [(project </> "keep", False), (project, True)] "touch keep/x"
+      not <$> doesFileExist (project </> "keep/x")
+  , fresh "a command could make a .git where there was none" $ \run -> do
+      _ <- run [(project, True)] "mkdir -p .git/hooks; echo '[core]' > .git/config; echo x > .git/hooks/post-checkout; git init -q"
+      not <$> doesDirectoryExist (project </> ".git")
+  , fresh "an empty .git was left behind or could be filled" $ \run -> do
+      createDirectoryIfMissing True (project </> ".git")
+      _ <- run [(project, True)] "git init -q; touch .git/HEAD"
+      not <$> doesDirectoryExist (project </> ".git")
+  , fresh "a command could point git's settings somewhere else" $ \run -> do
+      repository
+      _ <- run [(project, True)] "echo ../evil > .git/commondir; echo '[core]' > .git/config.worktree"
+      (&&) <$> (not <$> doesFileExist (project </> ".git/commondir"))
+           <*> (not <$> doesFileExist (project </> ".git/config.worktree"))
+  , fresh "a repository with no config could be given one" $ \run -> do
+      repository
+      removeFile (project </> ".git/config")
+      _ <- run [(project, True)] "echo '[core]' > .git/config"
+      (== "") <$> readFile (project </> ".git/config")
+  , fresh "a file in place of .git/hooks stopped every command" $ \run -> do
+      repository
+      removeDirectoryRecursive (project </> ".git/hooks")
+      writeFile (project </> ".git/hooks") ""
+      (== "ok\n") <$> run [(project, True)] "echo ok"
+  , fresh "git commit stopped working" $ \run -> do
+      repository
+      out <- run [(project, True)]
+        "echo a > f && git add f && git -c user.name=n -c user.email=a@b commit -qm x && echo committed"
+      pure ("committed" `T.isInfixOf` out)
+  , fresh "a character was broken where long output is split" $ \run -> do
+      whole <- run [(project, True)] "python3 -c 'print(\"a\"*12287 + \"\\u00e9END\")'"
+      cut <- run [(project, True)] "python3 -c 'print(\"\\u00e9\"*40000 + \"END\")'"
+      pure (not (T.any (== '\65533') (whole <> cut)) && "\233END" `T.isInfixOf` whole && "left out" `T.isInfixOf` cut)
+  ]
+  where
+    above = base </> "home"
+    project = above </> "project"
+    repository = callProcess "git" ["init", "-q", "--template=", project]
+      >> createDirectoryIfMissing True (project </> ".git/hooks")
+      >> writeFile (project </> ".git/config") "[core]\n\trepositoryformatversion = 0\n"
+    fresh name act = do
+      removePathForcibly base
+      createDirectoryIfMissing True project
+      writeFile (above </> "private") "SECRET"
+      let run folders text = runSandboxed box (Command text folders project False 30) >>= \case
+            Finished _ out -> pure out
+            TimedOut out -> pure out
+            NotRun why -> pure why
+      ok <- try (act run)
+      pure $ case ok of
+        Right True -> Nothing
+        Right False -> Just name
+        Left (e :: IOException) -> Just (name ++ ": " ++ show e)

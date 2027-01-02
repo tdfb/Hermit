@@ -258,7 +258,14 @@ build themer key savedChats = do
   themePicker themer themeBox win (#setText info)
 
   -- events
-  _ <- on win #destroy $ silence app >> finish app >> Gtk.mainQuit
+  _ <- on win #destroy $ do
+         silence app
+         -- a reply cut short like this isn't in the history, so the chat says so
+         running <- readIORef (worker app)
+         when (isJust running) $ modifyIORef (pending app)
+           (Note "Closed before the reply finished. The model won't remember this exchange." :)
+         finish app
+         Gtk.mainQuit
   _ <- on talkButton #clicked $ talk app
   _ <- on aloud #toggled $ do
          yes <- get aloud #active
