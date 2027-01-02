@@ -392,10 +392,6 @@ over, delete `~/.local/share/hermit`.
   fetched. Deleting a chat deletes its file.
 - Files are sealed with ChaCha20-Poly1305. The key is named "Hermit chat
   encryption key" in the Passwords and Keys app.
-- Chats from the build that used a passphrase are moved over the first time you
-  open this one.
-- Plain-text chats from an earlier build are encrypted the first time you open
-  Hermit. Their old contents may still be recoverable from the disk.
 - Preferences in `~/.config/hermit` (themes, last model, text and window size)
   are not encrypted.
 

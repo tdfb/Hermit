@@ -5,14 +5,12 @@
 -- the key is never written into Hermit's own files.
 module Vault
   ( Key, openKey, seal, unseal, dataDir, writePrivate
-  , hasPassphraseVault, openPassphraseVault, removePassphraseVault
   ) where
 
 import Control.Exception
 import Control.Monad
 import qualified Crypto.Cipher.ChaChaPoly1305 as AEAD
 import Crypto.Error
-import qualified Crypto.KDF.Argon2 as Argon2
 import Crypto.Random (getRandomBytes)
 import Data.ByteArray (ScrubbedBytes, constEq, convert)
 import qualified Data.ByteString as B
@@ -20,7 +18,6 @@ import qualified Data.ByteString.Char8 as BC
 import Data.ByteArray.Encoding
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (encodeUtf8)
 import System.Directory
 import System.FilePath
 import System.IO.Error
@@ -96,34 +93,6 @@ openKey = handle (pure . Left . describe) $ do
     decodeKey secret = case convertFromBase Base16 (BC.pack secret) :: Either String B.ByteString of
       Right bytes | B.length bytes == 32 -> Just (Key (convert bytes))
       _ -> Nothing
-
----------------------------------------------------------------- old passphrase
-
--- The previous build derived the key from a passphrase. This is only kept to
--- move those chats across, once.
-
-passphraseFile :: IO FilePath
-passphraseFile = (</> "vault") <$> dataDir
-
-hasPassphraseVault :: IO Bool
-hasPassphraseVault = passphraseFile >>= doesFileExist
-
-removePassphraseVault :: IO ()
-removePassphraseVault = passphraseFile >>= removeFile
-
--- | 'Nothing' means the passphrase is wrong.
-openPassphraseVault :: Text -> IO (Maybe Key)
-openPassphraseVault passphrase = do
-  bytes <- passphraseFile >>= B.readFile
-  let (header, rest) = B.splitAt 8 bytes
-      (salt, check) = B.splitAt 16 rest
-      options = Argon2.defaultOptions
-        { Argon2.variant = Argon2.Argon2id, Argon2.memory = 65536
-        , Argon2.iterations = 3, Argon2.parallelism = 1 }
-  unless (header == "HERMITV1" && B.length salt == 16) $
-    ioError (userError "the old passphrase file is damaged")
-  key <- Key <$> throwCryptoErrorIO (Argon2.hash options (encodeUtf8 passphrase) salt 32)
-  pure (key <$ unseal key "vault" check)
 
 ---------------------------------------------------------------- sealing
 
