@@ -4,7 +4,7 @@
 -- when to ask you, and what gets cut. No GTK or network here.
 module Room
   ( Choice (..), timesAllowed, usable, cutNote, wholeArguments, cost, nearlyFull, readLimit, fit, droppable, dropOld, dropNew
-  , summaryRequest, readRecord, recap, forgetSummary, isOverflow
+  , summaryRequest, readRecord, recap, cutAfterSummary, forgetSummary, isOverflow
   ) where
 
 import Data.Aeson
@@ -153,6 +153,13 @@ recap files done summary =
       , if null done then ""
         else "\n\nAlready read for this reply, as recorded by Hermit:\n" <> T.unlines (map ("- " <>) done) ] ]
   , object [ "role" .= ("assistant" :: Text), "content" .= ("Understood." :: Text) ] ]
+
+-- | Where to cut the history to take a message back, once it is a summary: just
+-- after that, unless the message was added later and is still where it was.
+cutAfterSummary :: [Value] -> Text -> Maybe Int -> Int
+cutAfterSummary history said base = case base of
+  Just at | m : _ <- drop at history, role m == Just "user", content m == said -> at
+  _ -> 2
 
 -- | Take out a summary that may repeat a folder you have since detached.
 forgetSummary :: [Value] -> [Value]

@@ -22,6 +22,7 @@ import Agent
 import Attach
 import Context
 import Net (reasoningFields, searchAvailable)
+import Room (cutAfterSummary)
 import Settings
 import Skills
 import Store
@@ -199,12 +200,21 @@ keepStopped app old text sofar = do
   let (msgs, summarized) = fromMaybe (chatHistory old ++ [said "user" text], False) sofar
       said who what = object ["role" .= (who :: Text), "content" .= (what :: Text)]
       answer = if T.null (T.strip partial) then "(interrupted before answering)" else partial
-      recut (User t _) | summarized = User t (Just 2)
-      recut kept = kept
-  modifyIORef (current app) (\c -> c
-    { chatHistory = msgs ++ [said "assistant" answer], chatLog = map recut (chatLog c) })
+  modifyIORef (current app) (\c -> c { chatHistory = msgs ++ [said "assistant" answer] })
+  when summarized $ recutAfterSummary app msgs
   writeIORef (measured app) ("", 0)
   addNote app "Stopped to take your next message. What was written is kept."
+
+-- | After a summary has replaced the history, put right where your messages cut
+-- it. Those already in the chat were summarized; one handed in during this
+-- reply may have come after.
+recutAfterSummary :: App -> [Value] -> IO ()
+recutAfterSummary app history = do
+  modifyIORef (current app) (\c -> c { chatLog = map (recut []) (chatLog c) })
+  modifyIORef (pending app) (map (recut history))
+  where
+    recut msgs (User t base) = User t (Just (cutAfterSummary msgs t base))
+    recut _ kept = kept
 
 -- | What asks the model to think as hard as you have chosen.
 reasoning :: App -> Int -> Text -> IO [Pair]
@@ -305,13 +315,12 @@ sendMessage app port model old text = do
   t <- forkFinally turn $ \result -> ui $ do
     case result of
       Right (Just (history, prompt, summarized)) -> do
-        -- after a summary, taking a message back cuts to just after it
-        let recut (User said _) | summarized = User said (Just 2)
-            recut kept = kept
-        modifyIORef (current app) (\c -> c { chatHistory = history, chatLog = map recut (chatLog c) })
-        -- the server's count of what it was sent, plus the answer just added
-        forM_ prompt $ \n -> writeIORef (measured app)
-          (chatId old, n + estimate (drop (length history - 1) history))
+        modifyIORef (current app) (\c -> c { chatHistory = history })
+        when summarized $ recutAfterSummary app history
+        -- the server's count of what it was sent, plus the answer just added;
+        -- if it gave none, an older count no longer covers this history
+        writeIORef (measured app) $ maybe ("", 0)
+          (\n -> (chatId old, n + estimate (drop (length history - 1) history))) prompt
       Right Nothing -> pure ()
       Left e | Just ThreadKilled <- fromException e -> readIORef (hurried q) >>= \case
                  False -> addNote app "Stopped. The model won't remember this exchange."
